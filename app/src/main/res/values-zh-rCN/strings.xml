@@ -18,6 +18,11 @@
     <string name="transcription_completed">已转写</string>
     <string name="transcription_not_completed">未转写</string>
     <string name="transcription_queue_result">已加入 %1$d 条，跳过 %2$d 条</string>
+    <plurals name="already_transcribed">
+        <item quantity="other">所选录音中有 %1$d 条已有转写结果</item>
+    </plurals>
+    <string name="skip_transcribed">跳过已转写录音</string>
+    <string name="transcription_status_error">无法读取录音的转写状态</string>
     <string name="clear_filters">清除筛选</string>
     <string name="duration_less_than">少于</string>
     <string name="duration_at_least">不少于</string>

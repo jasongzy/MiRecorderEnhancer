@@ -2,12 +2,15 @@ package com.jasongzy.mirecorderenhancer;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.database.Cursor;
+import android.net.Uri;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.ActionMode;
@@ -22,9 +25,13 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -32,6 +39,7 @@ import io.github.libxposed.api.XposedModule;
 final class TranscriptionHook {
     private static final String TAG = "MiRecorderEnhancer";
     private static final int TRANSCRIBE_ITEM_ID = 0x6d720001;
+    private static final int HASH_BATCH_SIZE = 900;
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "MiRecorderEnhancer-Transcription");
         thread.setDaemon(true);
@@ -47,14 +55,6 @@ final class TranscriptionHook {
     private Method selectedRecordsMethod;
     private Method recognitionLanguagesMethod;
     private Method recognitionLanguageTypesMethod;
-    private Constructor<?> recognitionDialogBuilderConstructor;
-    private Method recognitionDialogCreateMethod;
-    private Field recognitionDialogTitleField;
-    private Field recognitionDialogCancelField;
-    private Field recognitionDialogItemsField;
-    private Field recognitionDialogItemListenerField;
-    private Field recognitionDialogCancelListenerField;
-    private Field recognitionDialogCancelableField;
     private Class<?> recognitionTaskClass;
     private Constructor<?> recognitionConfigConstructor;
     private Constructor<?> recognitionTaskConstructor;
@@ -98,23 +98,6 @@ final class TranscriptionHook {
         Class<?> utils = Class.forName(RecorderSymbols.RECOGNITION_UTILS_CLASS, false, classLoader);
         recognitionLanguagesMethod = utils.getMethod(RecorderSymbols.RECOGNITION_LANGUAGES_METHOD);
         recognitionLanguageTypesMethod = utils.getMethod(RecorderSymbols.RECOGNITION_LANGUAGE_TYPES_METHOD);
-        Class<?> recognitionDialogBuilderClass =
-                Class.forName(RecorderSymbols.RECOGNITION_DIALOG_BUILDER_CLASS, false, classLoader);
-        recognitionDialogBuilderConstructor = recognitionDialogBuilderClass.getConstructor(Context.class);
-        recognitionDialogCreateMethod = recognitionDialogBuilderClass.getMethod(
-                RecorderSymbols.RECOGNITION_DIALOG_CREATE_METHOD);
-        recognitionDialogTitleField = findField(
-                recognitionDialogBuilderClass, RecorderSymbols.RECOGNITION_DIALOG_TITLE_FIELD);
-        recognitionDialogCancelField = findField(
-                recognitionDialogBuilderClass, RecorderSymbols.RECOGNITION_DIALOG_CANCEL_FIELD);
-        recognitionDialogItemsField = findField(
-                recognitionDialogBuilderClass, RecorderSymbols.RECOGNITION_DIALOG_ITEMS_FIELD);
-        recognitionDialogItemListenerField = findField(
-                recognitionDialogBuilderClass, RecorderSymbols.RECOGNITION_DIALOG_ITEM_LISTENER_FIELD);
-        recognitionDialogCancelListenerField = findField(
-                recognitionDialogBuilderClass, RecorderSymbols.RECOGNITION_DIALOG_CANCEL_LISTENER_FIELD);
-        recognitionDialogCancelableField = findField(
-                recognitionDialogBuilderClass, RecorderSymbols.RECOGNITION_DIALOG_CANCELABLE_FIELD);
 
         Class<?> recognitionConfigClass =
                 Class.forName(RecorderSymbols.RECOGNITION_CONFIG_CLASS, false, classLoader);
@@ -161,7 +144,7 @@ final class TranscriptionHook {
             try {
                 Object fragment = chain.getThisObject();
                 Object record = getContextRecord(fragment, item.getMenuInfo());
-                showLanguageDialog(getActivity(fragment), List.of(record));
+                startTranscription(getActivity(fragment), List.of(record));
             } catch (Throwable throwable) {
                 module.log(Log.ERROR, TAG, "Failed to start single transcription", unwrap(throwable));
             }
@@ -194,7 +177,7 @@ final class TranscriptionHook {
                 Object fragment = getField(callbackFragmentField, chain.getThisObject());
                 List<?> records = getSelectedRecords(fragment);
                 if (!records.isEmpty()) {
-                    showLanguageDialog(getActivity(fragment), records);
+                    startTranscription(getActivity(fragment), List.copyOf(records));
                 }
                 ((ActionMode) chain.getArg(0)).finish();
             } catch (Throwable throwable) {
@@ -285,51 +268,131 @@ final class TranscriptionHook {
         return (Activity) activity;
     }
 
-    @SuppressWarnings("unchecked")
-    private void showLanguageDialog(Activity activity, List<?> records)
-            throws ReflectiveOperationException {
-        Object service = activity.getClass()
-                .getMethod(RecorderSymbols.RECORD_ACTIVITY_SERVICE_METHOD)
-                .invoke(activity);
-        if (service == null) {
-            Toast.makeText(activity, targetString(activity, "recognition_error_engine"), Toast.LENGTH_SHORT).show();
+    private void startTranscription(Activity activity, List<?> records) throws PackageManager.NameNotFoundException {
+        Resources resources = activity.getPackageManager()
+                .getResourcesForApplication(module.getModuleApplicationInfo());
+        EXECUTOR.execute(() -> {
+            try {
+                List<Recording> selection = new ArrayList<>(records.size());
+                for (Object record : records) {
+                    String path = (String) record.getClass().getMethod("getFilePath").invoke(record);
+                    String sha1 = (String) record.getClass().getMethod("getSha1").invoke(record);
+                    selection.add(new Recording(path, sha1));
+                }
+                Set<String> transcribed = findTranscribed(activity, selection);
+                List<Recording> remaining = selection.stream()
+                        .filter(record -> !transcribed.contains(record.sha1())).collect(Collectors.toList());
+                activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        confirmTranscription(activity, resources, selection, remaining);
+                    }
+                });
+            } catch (ReflectiveOperationException | RuntimeException exception) {
+                module.log(Log.ERROR, TAG, "Failed to check transcription status", unwrap(exception));
+                activity.runOnUiThread(() -> Toast.makeText(activity,
+                        resources.getString(R.string.transcription_status_error), Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private static Set<String> findTranscribed(Context context, List<Recording> selection) {
+        Set<String> result = new HashSet<>();
+        Uri uri = Uri.parse("content://records/recognition_sentence");
+        // Keep each query below SQLite's legacy limit of 999 bind parameters.
+        for (int start = 0; start < selection.size(); start += HASH_BATCH_SIZE) {
+            List<Recording> batch = selection.subList(start, Math.min(start + HASH_BATCH_SIZE, selection.size()));
+            String[] hashes = batch.stream().map(Recording::sha1).filter(hash -> !TextUtils.isEmpty(hash))
+                    .toArray(String[]::new);
+            if (hashes.length == 0) {
+                continue;
+            }
+            String parameters = String.join(",", Collections.nCopies(hashes.length, "?"));
+            try (Cursor cursor = context.getContentResolver().query(uri, new String[] {"DISTINCT sha1"},
+                    "sha1 IN (" + parameters + ")", hashes, null)) {
+                if (cursor == null) {
+                    throw new IllegalStateException("Recorder returned no transcription status cursor");
+                }
+                while (cursor.moveToNext()) {
+                    result.add(cursor.getString(0));
+                }
+            }
+        }
+        return result;
+    }
+
+    private void confirmTranscription(Activity activity, Resources resources,
+            List<Recording> selection, List<Recording> remaining) {
+        int count = selection.size() - remaining.size();
+        if (count == 0) {
+            chooseLanguage(activity, selection, 0);
             return;
         }
+        String title = resources.getQuantityString(R.plurals.already_transcribed, count, count);
+        String[] actions = {
+            targetString(activity, "recognize_retry_dialog_title"), resources.getString(R.string.skip_transcribed)
+        };
+        showChoices(activity, title, actions, (dialog, position) -> {
+            if (position == 0) {
+                chooseLanguage(activity, selection, 0);
+            } else {
+                chooseLanguage(activity, remaining, count);
+            }
+        });
+    }
 
-        ArrayList<String> labels = (ArrayList<String>) recognitionLanguagesMethod.invoke(null);
-        ArrayList<Integer> languageTypes = (ArrayList<Integer>) recognitionLanguageTypesMethod.invoke(null);
-        DialogInterface.OnClickListener listener = (dialog, position) -> enqueueAsync(
-                activity, service, records, languageTypes.get(position));
+    @SuppressWarnings("unchecked")
+    private void chooseLanguage(Activity activity, List<Recording> records, int skipped) {
+        if (records.isEmpty()) {
+            Toast.makeText(activity, queueResultText(activity, new EnqueueResult(0, skipped)), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            Object service = activity.getClass().getMethod(RecorderSymbols.RECORD_ACTIVITY_SERVICE_METHOD)
+                    .invoke(activity);
+            if (service == null) {
+                Toast.makeText(activity, targetString(activity, "recognition_error_engine"), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            List<String> labels = (List<String>) recognitionLanguagesMethod.invoke(null);
+            List<Integer> languageTypes = (List<Integer>) recognitionLanguageTypesMethod.invoke(null);
+            showChoices(activity, targetString(activity, "recognition_language_dialog_title"),
+                    labels.toArray(new CharSequence[0]), (dialog, position) ->
+                            enqueueAsync(activity, service, records, languageTypes.get(position), skipped));
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            module.log(Log.ERROR, TAG, "Failed to choose transcription language", unwrap(exception));
+            Toast.makeText(activity, targetString(activity, "recognition_error_engine"), Toast.LENGTH_SHORT).show();
+        }
+    }
 
-        Object builder = recognitionDialogBuilderConstructor.newInstance(activity);
-        setField(
-                recognitionDialogTitleField,
-                builder,
-                targetString(activity, "recognition_language_dialog_title"));
-        setField(
-                recognitionDialogCancelField,
-                builder,
-                targetString(activity, "recognition_language_dialog_cancel"));
-        setField(recognitionDialogItemsField, builder, labels.toArray(new CharSequence[0]));
-        setField(recognitionDialogItemListenerField, builder, listener);
-        setField(
-                recognitionDialogCancelListenerField,
-                builder,
-                (DialogInterface.OnClickListener) (dialog, which) -> {});
-        setField(recognitionDialogCancelableField, builder, false);
-        Dialog dialog = (Dialog) recognitionDialogCreateMethod.invoke(builder);
-        dialog.show();
+    private void showChoices(Activity activity, String title, CharSequence[] items,
+            DialogInterface.OnClickListener listener) {
+        String cancel = targetString(activity, "recognition_language_dialog_cancel");
+        try {
+            Class<?> type = Class.forName(RecorderSymbols.RECOGNITION_DIALOG_BUILDER_CLASS, false, classLoader);
+            Object builder = type.getConstructor(Context.class).newInstance(activity);
+            findField(type, RecorderSymbols.RECOGNITION_DIALOG_TITLE_FIELD).set(builder, title);
+            findField(type, RecorderSymbols.RECOGNITION_DIALOG_CANCEL_FIELD).set(builder, cancel);
+            findField(type, RecorderSymbols.RECOGNITION_DIALOG_ITEMS_FIELD).set(builder, items);
+            findField(type, RecorderSymbols.RECOGNITION_DIALOG_ITEM_LISTENER_FIELD).set(builder, listener);
+            findField(type, RecorderSymbols.RECOGNITION_DIALOG_CANCELABLE_FIELD).setBoolean(builder, false);
+            ((Dialog) type.getMethod(RecorderSymbols.RECOGNITION_DIALOG_CREATE_METHOD).invoke(builder)).show();
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            module.log(Log.WARN, TAG, "Unable to show recorder action sheet", unwrap(exception));
+            new AlertDialog.Builder(activity).setTitle(title).setItems(items, listener)
+                    .setNegativeButton(cancel, null).show();
+        }
     }
 
     private void enqueueAsync(
             Activity activity,
             Object service,
-            List<?> records,
-            int languageType) {
+            List<Recording> records,
+            int languageType,
+            int skipped) {
         Context context = activity.getApplicationContext();
         EXECUTOR.execute(() -> {
             try {
-                EnqueueResult result = enqueue(service, records, languageType);
+                EnqueueResult result = enqueue(service, records, languageType, skipped);
                 String message = queueResultText(context, result);
                 activity.getMainExecutor().execute(() -> Toast.makeText(
                                 context,
@@ -347,16 +410,14 @@ final class TranscriptionHook {
         });
     }
 
-    private EnqueueResult enqueue(Object service, List<?> records, int languageType)
+    private EnqueueResult enqueue(Object service, List<Recording> records, int languageType, int skipped)
             throws ReflectiveOperationException {
         Method enqueue = service.getClass().getMethod(
                 RecorderSymbols.RECOGNITION_ENQUEUE_METHOD, recognitionTaskClass);
         int submitted = 0;
-        int skipped = 0;
-
-        for (Object record : records) {
-            String path = (String) record.getClass().getMethod("getFilePath").invoke(record);
-            String sha1 = (String) record.getClass().getMethod("getSha1").invoke(record);
+        for (Recording record : records) {
+            String path = record.path();
+            String sha1 = record.sha1();
             if (TextUtils.isEmpty(path) || TextUtils.isEmpty(sha1)) {
                 skipped++;
                 continue;
@@ -426,6 +487,8 @@ final class TranscriptionHook {
     private interface HookInstaller {
         void install() throws ReflectiveOperationException;
     }
+
+    private record Recording(String path, String sha1) {}
 
     private record EnqueueResult(int submitted, int skipped) {}
 }

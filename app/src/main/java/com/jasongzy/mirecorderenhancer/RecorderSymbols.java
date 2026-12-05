@@ -31,7 +31,6 @@ final class RecorderSymbols {
     static final String RECOGNITION_DIALOG_CANCEL_FIELD = "d";
     static final String RECOGNITION_DIALOG_ITEMS_FIELD = "e";
     static final String RECOGNITION_DIALOG_ITEM_LISTENER_FIELD = "f";
-    static final String RECOGNITION_DIALOG_CANCEL_LISTENER_FIELD = "g";
     static final String RECOGNITION_DIALOG_CANCELABLE_FIELD = "j";
     static final String RECOGNITION_DIALOG_CREATE_METHOD = "a";
 
