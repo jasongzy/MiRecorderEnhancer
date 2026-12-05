@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "MiRecorderEnhancer"
 include(":app")
+include(":matcher")

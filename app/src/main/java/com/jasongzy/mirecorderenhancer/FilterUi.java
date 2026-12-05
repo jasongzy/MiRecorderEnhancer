@@ -9,6 +9,7 @@ import android.content.DialogInterface;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.database.Cursor;
 import android.graphics.Typeface;
@@ -17,9 +18,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.ContextThemeWrapper;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -27,25 +30,27 @@ import android.view.ViewOutlineProvider;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.ArrayAdapter;
 import android.widget.DatePicker;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
-import android.widget.ListAdapter;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.IntConsumer;
 
@@ -63,7 +68,7 @@ final class FilterUi {
     private static final int MENU_CANCEL_TRANSCRIPTIONS = 7;
     private static final int MAX_DURATION_SECONDS = 999_999;
     private static final int FILTER_ACTION_ID = View.generateViewId();
-    private static final RecorderSymbols.Filter SYMBOLS = new RecorderSymbols.Filter();
+    private static CompletableFuture<Set<Integer>> probedFilters;
 
     private FilterUi() {}
 
@@ -88,19 +93,29 @@ final class FilterUi {
         actions.addView(button, new LinearLayout.LayoutParams(buttonSize, buttonSize));
         actions.addView(endView);
         button.setOnClickListener(view -> showMenu(moduleResources, view, actionBar));
+        button.setVisibility(View.GONE);
+        filters(targetContext).thenAcceptAsync(available -> {
+            if (!available.isEmpty()) button.setVisibility(View.VISIBLE);
+        }, targetContext.getMainExecutor());
         return actions;
     }
 
     static void addFilterAction(View actionBar, ApplicationInfo moduleInfo, Menu menu)
             throws PackageManager.NameNotFoundException {
-        if (actionBar == null || menu == null || menu.findItem(FILTER_ACTION_ID) != null) {
+        if (actionBar == null || menu == null) {
             return;
         }
         Context context = actionBar.getContext();
         Resources host = context.getResources();
         MenuItem settings = menu.findItem(host.getIdentifier("action_settings", "id", RecorderSymbols.PACKAGE));
-        if (settings == null) {
+        if (settings == null && RecorderSymbols.ACTION_BAR_CLASS.equals(actionBar.getClass().getName())) {
             settings = menu.findItem(host.getIdentifier("settings", "id", RecorderSymbols.PACKAGE));
+        }
+        MenuItem existing = menu.findItem(FILTER_ACTION_ID);
+        if (existing != null) {
+            if (settings == null || !settings.isVisible()) existing.setVisible(false);
+            else updateFilterVisibility(context, existing, settings);
+            return;
         }
         if (settings == null || !settings.isVisible()) {
             return;
@@ -111,18 +126,37 @@ final class FilterUi {
         filter.setIcon(filterIcon(context, resources));
         filter.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
         filter.setOnMenuItemClickListener(item -> {
-            View anchor = actionBar;
-            try {
-                View itemView = (View) item.getClass().getField("C").get(item);
-                if (itemView != null) {
-                    anchor = itemView;
+            View anchor = actionBar.findViewById(FILTER_ACTION_ID);
+            if (anchor == null) {
+                ArrayList<View> buttons = new ArrayList<>();
+                actionBar.findViewsWithText(buttons, item.getTitle(), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+                buttons.removeIf(view -> !view.isShown() || !view.isClickable()
+                        || !TextUtils.equals(view.getContentDescription(), item.getTitle()));
+                if (buttons.size() == 1) anchor = buttons.get(0);
+            }
+            if (anchor == null) {
+                try {
+                    Object actionView = item.getClass().getField("C").get(item);
+                    if (actionView instanceof View view && view.isShown() && view.isAttachedToWindow()) anchor = view;
+                } catch (ReflectiveOperationException ignored) {
+                    // Some menus only expose their action view through the view hierarchy.
                 }
-            } catch (ReflectiveOperationException exception) {
-                Log.w(TAG, "Unable to locate filter menu item view", exception);
             }
             showMenu(resources, anchor, actionBar);
             return true;
         });
+        updateFilterVisibility(context, filter, settings);
+    }
+
+    private static void updateFilterVisibility(Context context, MenuItem filter, MenuItem settings) {
+        CompletableFuture<Set<Integer>> available = filters(context);
+        if (available.isDone()) {
+            filter.setVisible(settings.isVisible() && !available.join().isEmpty());
+            return;
+        }
+        filter.setVisible(false);
+        available.thenAcceptAsync(found -> filter.setVisible(settings.isVisible() && !found.isEmpty()),
+                context.getMainExecutor());
     }
 
     private static ImageButton createButton(Context targetContext, Resources moduleResources) {
@@ -155,13 +189,12 @@ final class FilterUi {
 
     private static void showMenu(Resources resources, View anchor, View actionBar) {
         Context context = actionBar.getContext();
-        CompletableFuture.supplyAsync(() -> TranscriptionCancellation.hasPending(context))
-                .whenCompleteAsync((pending, error) -> {
-                    if (!anchor.isShown() || !anchor.hasWindowFocus()) {
+        filters(context)
+                .thenApplyAsync(available -> withPendingTasks(context, available))
+                .thenAcceptAsync(available -> {
+                    View host = anchor != null ? anchor : actionBar;
+                    if (!host.isShown() || !host.hasWindowFocus()) {
                         return;
-                    }
-                    if (error != null) {
-                        Log.w(TAG, "Unable to check pending transcriptions", error);
                     }
                     FilterState state = FilterController.get();
                     Map<Integer, String> items = new LinkedHashMap<>();
@@ -177,11 +210,72 @@ final class FilterUi {
                     if (!state.isEmpty()) {
                         items.put(MENU_CLEAR, resources.getString(R.string.clear_filters));
                     }
-                    if (Boolean.TRUE.equals(pending)) {
+                    items.keySet().removeIf(id -> id != MENU_CLEAR && !available.contains(id));
+                    if (available.contains(MENU_CANCEL_TRANSCRIPTIONS)) {
                         items.put(MENU_CANCEL_TRANSCRIPTIONS, resources.getString(R.string.cancel_transcriptions));
                     }
-                    showMiuixPopupMenu(resources, anchor, actionBar, items);
+                    if (items.isEmpty()) return;
+                    if (anchor == null) {
+                        showMiuixMenuDialog(actionBar, resources, items);
+                    } else {
+                        showMiuixPopupMenu(resources, anchor, actionBar, items);
+                    }
                 }, context.getMainExecutor());
+    }
+
+    private static Set<Integer> withPendingTasks(Context context, Set<Integer> filters) {
+        try {
+            if (TranscriptionCancellation.hasPending(context)) {
+                Set<Integer> entries = new HashSet<>(filters);
+                entries.add(MENU_CANCEL_TRANSCRIPTIONS);
+                return entries;
+            }
+        } catch (RuntimeException exception) {
+            Log.w(TAG, "Unable to check pending transcriptions", exception);
+        }
+        return filters;
+    }
+
+    private static CompletableFuture<Set<Integer>> filters(Context context) {
+        Context app = context.getApplicationContext();
+        if (probedFilters == null || (probedFilters.isDone() && probedFilters.join().isEmpty())) {
+            probedFilters = CompletableFuture.supplyAsync(() -> probeFilters(app));
+        }
+        return probedFilters;
+    }
+
+    private static Set<Integer> probeFilters(Context context) {
+        Set<String> records = queryColumns(context, "records");
+        Set<String> calls = queryColumns(context, "call_records_view");
+        Set<Integer> available = new HashSet<>();
+        if (records.contains("app_type") && records.contains("rec_type")) {
+            available.add(MENU_SOURCE_APP);
+        }
+        Set<String> common = new HashSet<>(records);
+        common.retainAll(calls);
+        if (common.containsAll(List.of("in_local", "in_cloud"))) {
+            available.add(MENU_LOCATION);
+        }
+        if (common.contains("duration")) {
+            available.add(MENU_DURATION);
+        }
+        if (common.contains("create_time")) {
+            available.add(MENU_DATE);
+        }
+        if (common.contains("sha1") && queryColumns(context, "recognition_sentence").contains("sha1")) {
+            available.add(MENU_TRANSCRIPTION);
+        }
+        return available;
+    }
+
+    private static Set<String> queryColumns(Context context, String path) {
+        try (Cursor cursor = context.getContentResolver().query(Uri.parse("content://records/" + path),
+                null, "0", null, null)) {
+            return cursor == null ? Set.of() : new HashSet<>(Arrays.asList(cursor.getColumnNames()));
+        } catch (RuntimeException exception) {
+            Log.w(TAG, "Unable to read columns for " + path, exception);
+            return Set.of();
+        }
     }
 
     private static void showMiuixPopupMenu(
@@ -192,18 +286,10 @@ final class FilterUi {
         Context context = actionBar.getContext();
         try {
             ClassLoader loader = context.getClassLoader();
-            Object actionPresenter = actionBar.getClass()
-                    .getField(SYMBOLS.actionPresenter)
-                    .get(actionBar);
-            if (actionPresenter == null) {
-                throw new IllegalStateException("Action bar presenter is unavailable");
-            }
-            Context popupContext = (Context) actionPresenter.getClass()
-                    .getField(RecorderSymbols.MENU_PRESENTER_CONTEXT_FIELD)
-                    .get(actionPresenter);
-            View popupHost = (View) actionPresenter.getClass()
-                    .getField(RecorderSymbols.MENU_PRESENTER_HOST_FIELD)
-                    .get(actionPresenter);
+            int overlay = context.getResources().getIdentifier("action_bar_overlay_layout", "id", RecorderSymbols.PACKAGE);
+            View popupHost = anchor.getRootView().findViewById(overlay);
+            if (popupHost == null) throw new IllegalStateException("Action bar overlay unavailable");
+            Context popupContext = anchor.getContext();
             Class<?> menuClass = Class.forName(
                     RecorderSymbols.MIUIX_MENU_BUILDER_CLASS, false, loader);
             Object menu = menuClass.getConstructor(Context.class).newInstance(popupContext);
@@ -216,22 +302,38 @@ final class FilterUi {
                         ignored -> handleMenuItem(actionBar, resources, itemId));
             }
 
-            Class<?> presenterClass = Class.forName(
-                    SYMBOLS.popupPresenter, false, loader);
-            Object presenter = presenterClass
-                    .getConstructor(Context.class, menuClass, View.class, View.class, boolean.class)
-                    .newInstance(popupContext, menu, anchor, popupHost, true);
             int itemLayout = context.getResources().getIdentifier(
                     "miuix_appcompat_overflow_popup_menu_item_layout", "layout", RecorderSymbols.PACKAGE);
-            if (itemLayout != 0) {
-                presenterClass.getField(RecorderSymbols.POPUP_ITEM_LAYOUT_FIELD).setInt(presenter, itemLayout);
+            for (String[] api : new String[][]{{"i", "g"}, {"j", "f"}, {"k", "c"}}) {
+                try {
+                    Class<?> type = loader.loadClass("miuix.appcompat.internal.view.menu." + api[0]);
+                    var constructor = type.getConstructor(Context.class, menuClass, View.class, View.class, boolean.class);
+                    var show = type.getMethod(api[1]);
+                    var isShowing = type.getMethod("isShowing");
+                    if (show.getReturnType() != boolean.class || isShowing.getReturnType() != boolean.class) continue;
+                    Object presenter = constructor.newInstance(popupContext, menu, anchor, popupHost, true);
+                    if (itemLayout != 0) {
+                        try {
+                            type.getField("k").setInt(presenter, itemLayout);
+                        } catch (NoSuchFieldException ignored) {
+                            type.getMethod("p", int.class).invoke(presenter, itemLayout);
+                        }
+                    }
+                    if (Boolean.TRUE.equals(show.invoke(presenter)) && Boolean.TRUE.equals(isShowing.invoke(presenter))) return;
+                } catch (ClassNotFoundException | NoSuchMethodException ignored) {
+                    // Try the next presenter signature.
+                }
             }
-            if (!Boolean.TRUE.equals(presenterClass.getMethod(SYMBOLS.popupShow).invoke(presenter))) {
-                throw new IllegalStateException("MIUIX popup could not attach to its anchor");
-            }
+            throw new IllegalStateException("MIUIX popup could not attach to its anchor");
         } catch (ReflectiveOperationException | RuntimeException ignored) {
-            Log.e(TAG, "Unable to show MIUIX popup menu", ignored);
-            showMiuixMenuDialog(actionBar, resources, items);
+            Log.w(TAG, "MIUIX popup unavailable", ignored);
+            int night = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            int theme = night == Configuration.UI_MODE_NIGHT_YES
+                    ? android.R.style.Theme_Material : android.R.style.Theme_Material_Light;
+            PopupMenu popup = new PopupMenu(new ContextThemeWrapper(context, theme), anchor, Gravity.END);
+            items.forEach((id, title) -> popup.getMenu().add(0, id, 0, title));
+            popup.setOnMenuItemClickListener(item -> handleMenuItem(actionBar, resources, item.getItemId()));
+            popup.show();
         }
     }
 
@@ -258,7 +360,7 @@ final class FilterUi {
             content.addView(row, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         }
-        shown[0] = showMiuixContentDialog(context, resources.getString(R.string.filter), content);
+        shown[0] = showMiuixDialog(context, resources.getString(R.string.filter), content, null, null, null);
     }
 
     private static int resolveSelectableBackground(Context context) {
@@ -823,42 +925,26 @@ final class FilterUi {
         DialogInterface.OnClickListener itemListener = (dialog, which) -> selected[0] = which;
         DialogInterface.OnClickListener positiveListener = (dialog, which) -> onApply.accept(selected[0]);
         try {
-            int itemLayout = context.getResources().getIdentifier(
-                    "miuix_appcompat_select_dialog_singlechoice", "layout", RecorderSymbols.PACKAGE);
-            ListAdapter adapter = new ArrayAdapter<>(context, itemLayout, android.R.id.text1, labels);
-            Class<?> builderClass = Class.forName(
-                    RecorderSymbols.MIUIX_DIALOG_BUILDER_CLASS, false, context.getClassLoader());
-            Object builder = builderClass.getConstructor(Context.class).newInstance(context);
-            builderClass.getMethod(SYMBOLS.dialogTitle, CharSequence.class).invoke(builder, title);
-            builderClass
-                    .getMethod(
-                            SYMBOLS.dialogSingleChoice,
-                            ListAdapter.class,
-                            int.class,
-                            DialogInterface.OnClickListener.class)
-                    .invoke(builder, adapter, checked, itemListener);
-            builderClass
-                    .getMethod(
-                            SYMBOLS.dialogPositive,
-                            SYMBOLS.buttonText,
-                            DialogInterface.OnClickListener.class)
-                    .invoke(builder, positive, positiveListener);
-            builderClass
-                    .getMethod(
-                            SYMBOLS.dialogNegative,
-                            SYMBOLS.buttonText,
-                            DialogInterface.OnClickListener.class)
-                    .invoke(builder, negative, null);
-            builderClass.getMethod(SYMBOLS.dialogShow).invoke(builder);
+            MiuixDialog dialog = new MiuixDialog(context, 0);
+            dialog.set("mTitle", title);
+            dialog.set("mItems", labels);
+            dialog.set("mIsSingleChoice", true);
+            dialog.set("mCheckedItem", checked);
+            dialog.set("mOnClickListener", itemListener);
+            dialog.set("mPositiveButtonText", positive);
+            dialog.set("mPositiveButtonListener", positiveListener);
+            dialog.set("mNegativeButtonText", negative);
+            dialog.show();
+            return;
         } catch (ReflectiveOperationException | RuntimeException exception) {
-            Log.w(TAG, "MIUIX single-choice dialog unavailable; using Android dialog", exception);
-            new AlertDialog.Builder(context)
-                    .setTitle(title)
-                    .setSingleChoiceItems(labels, checked, itemListener)
-                    .setPositiveButton(positive, positiveListener)
-                    .setNegativeButton(negative, null)
-                    .show();
+            Log.w(TAG, "MIUIX single-choice dialog unavailable", exception);
         }
+        new AlertDialog.Builder(context)
+                .setTitle(title)
+                .setSingleChoiceItems(labels, checked, itemListener)
+                .setPositiveButton(positive, positiveListener)
+                .setNegativeButton(negative, null)
+                .show();
     }
 
     private static Dialog showMiuixDialog(
@@ -869,47 +955,22 @@ final class FilterUi {
             DialogInterface.OnClickListener listener,
             String negative) {
         try {
-            Class<?> builderClass = Class.forName(
-                    RecorderSymbols.MIUIX_DIALOG_BUILDER_CLASS, false, context.getClassLoader());
-            Object builder = builderClass.getConstructor(Context.class).newInstance(context);
-            builderClass.getMethod(SYMBOLS.dialogTitle, CharSequence.class).invoke(builder, title);
-            builderClass.getMethod(SYMBOLS.dialogContent, View.class).invoke(builder, content);
-            builderClass
-                    .getMethod(
-                            SYMBOLS.dialogPositive,
-                            SYMBOLS.buttonText,
-                            DialogInterface.OnClickListener.class)
-                    .invoke(builder, positive, listener);
-            builderClass
-                    .getMethod(
-                            SYMBOLS.dialogNegative,
-                            SYMBOLS.buttonText,
-                            DialogInterface.OnClickListener.class)
-                    .invoke(builder, negative, null);
-            return (Dialog) builderClass.getMethod(SYMBOLS.dialogShow).invoke(builder);
-        } catch (ReflectiveOperationException | ClassCastException exception) {
-            Log.w(TAG, "MIUIX content dialog unavailable; using Android dialog", exception);
-            return new AlertDialog.Builder(context)
-                    .setTitle(title)
-                    .setView(content)
-                    .setPositiveButton(positive, listener)
-                    .setNegativeButton(negative, null)
-                    .show();
+            MiuixDialog dialog = new MiuixDialog(context, 0);
+            dialog.set("mTitle", title);
+            dialog.set("mView", content);
+            dialog.set("mPositiveButtonText", positive);
+            dialog.set("mPositiveButtonListener", listener);
+            dialog.set("mNegativeButtonText", negative);
+            return dialog.show();
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            Log.w(TAG, "MIUIX content dialog unavailable", exception);
         }
-    }
-
-    private static Dialog showMiuixContentDialog(Context context, String title, View content) {
-        try {
-            Class<?> builderClass = Class.forName(
-                    RecorderSymbols.MIUIX_DIALOG_BUILDER_CLASS, false, context.getClassLoader());
-            Object builder = builderClass.getConstructor(Context.class).newInstance(context);
-            builderClass.getMethod(SYMBOLS.dialogTitle, CharSequence.class).invoke(builder, title);
-            builderClass.getMethod(SYMBOLS.dialogContent, View.class).invoke(builder, content);
-            return (Dialog) builderClass.getMethod(SYMBOLS.dialogShow).invoke(builder);
-        } catch (ReflectiveOperationException | ClassCastException exception) {
-            Log.w(TAG, "MIUIX menu dialog unavailable; using Android dialog", exception);
-            return new AlertDialog.Builder(context).setTitle(title).setView(content).show();
-        }
+        return new AlertDialog.Builder(context)
+                .setTitle(title)
+                .setView(content)
+                .setPositiveButton(positive, listener)
+                .setNegativeButton(negative, null)
+                .show();
     }
 
     private static String durationDescription(Resources resources, FilterState state) {

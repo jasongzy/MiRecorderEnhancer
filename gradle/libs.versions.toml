@@ -1,0 +1,4 @@
+[libraries]
+dexlib2 = { module = "org.smali:dexlib2", version = "2.5.2" }
+xposed = { module = "io.github.libxposed:api", version = "102.0.0" }
+junit = { module = "junit:junit", version = "4.13.2" }

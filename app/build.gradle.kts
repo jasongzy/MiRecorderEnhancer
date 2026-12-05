@@ -72,6 +72,7 @@ android {
 }
 
 dependencies {
-    compileOnly("io.github.libxposed:api:102.0.0")
-    testImplementation("junit:junit:4.13.2")
+    implementation(libs.dexlib2)
+    compileOnly(libs.xposed)
+    testImplementation(libs.junit)
 }
