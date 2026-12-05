@@ -41,8 +41,10 @@ import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.IntConsumer;
 
@@ -57,6 +59,7 @@ final class FilterUi {
     private static final int MENU_DATE = 4;
     private static final int MENU_TRANSCRIPTION = 5;
     private static final int MENU_CLEAR = 6;
+    private static final int MENU_CANCEL_TRANSCRIPTIONS = 7;
     private static final int MAX_DURATION_SECONDS = 999_999;
 
     private FilterUi() {}
@@ -109,28 +112,41 @@ final class FilterUi {
     }
 
     private static void showMenu(Resources resources, View anchor, View actionBar) {
-        FilterState state = FilterController.get();
-        int[] itemIds = state.isEmpty()
-                ? new int[] {MENU_LOCATION, MENU_SOURCE_APP, MENU_DURATION, MENU_DATE, MENU_TRANSCRIPTION}
-                : new int[] {MENU_LOCATION, MENU_SOURCE_APP, MENU_DURATION, MENU_DATE, MENU_TRANSCRIPTION, MENU_CLEAR};
-        String[] labels = {
-            resources.getString(R.string.filter_location, resources.getString(state.location().label())),
-            resources.getString(R.string.filter_source_app, sourceAppLabel(resources, state.appType())),
-            resources.getString(R.string.filter_duration, durationDescription(resources, state)),
-            resources.getString(R.string.filter_date, dateDescription(resources, state)),
-            resources.getString(
-                    R.string.filter_transcription, resources.getString(state.transcription().label())),
-            resources.getString(R.string.clear_filters)
-        };
-        showMiuixPopupMenu(resources, anchor, actionBar, itemIds, labels);
+        Context context = actionBar.getContext();
+        CompletableFuture.supplyAsync(() -> TranscriptionCancellation.hasPending(context))
+                .whenCompleteAsync((pending, error) -> {
+                    if (!anchor.isShown() || !anchor.hasWindowFocus()) {
+                        return;
+                    }
+                    if (error != null) {
+                        Log.w(TAG, "Unable to check pending transcriptions", error);
+                    }
+                    FilterState state = FilterController.get();
+                    Map<Integer, String> items = new LinkedHashMap<>();
+                    items.put(MENU_LOCATION, resources.getString(R.string.filter_location,
+                            resources.getString(state.location().label())));
+                    items.put(MENU_SOURCE_APP, resources.getString(R.string.filter_source_app,
+                            sourceAppLabel(resources, state.appType())));
+                    items.put(MENU_DURATION, resources.getString(R.string.filter_duration,
+                            durationDescription(resources, state)));
+                    items.put(MENU_DATE, resources.getString(R.string.filter_date, dateDescription(resources, state)));
+                    items.put(MENU_TRANSCRIPTION, resources.getString(R.string.filter_transcription,
+                            resources.getString(state.transcription().label())));
+                    if (!state.isEmpty()) {
+                        items.put(MENU_CLEAR, resources.getString(R.string.clear_filters));
+                    }
+                    if (Boolean.TRUE.equals(pending)) {
+                        items.put(MENU_CANCEL_TRANSCRIPTIONS, resources.getString(R.string.cancel_transcriptions));
+                    }
+                    showMiuixPopupMenu(resources, anchor, actionBar, items);
+                }, context.getMainExecutor());
     }
 
     private static void showMiuixPopupMenu(
             Resources resources,
             View anchor,
             View actionBar,
-            int[] itemIds,
-            String[] labels) {
+            Map<Integer, String> items) {
         Context context = actionBar.getContext();
         try {
             ClassLoader loader = context.getClassLoader();
@@ -149,11 +165,11 @@ final class FilterUi {
             Class<?> menuClass = Class.forName(
                     RecorderSymbols.MIUIX_MENU_BUILDER_CLASS, false, loader);
             Object menu = menuClass.getConstructor(Context.class).newInstance(popupContext);
-            for (int i = 0; i < itemIds.length; i++) {
-                int itemId = itemIds[i];
+            for (var entry : items.entrySet()) {
+                int itemId = entry.getKey();
                 MenuItem item = (MenuItem) menuClass
                         .getMethod("add", int.class, int.class, int.class, CharSequence.class)
-                        .invoke(menu, 0, itemId, i, labels[i]);
+                        .invoke(menu, 0, itemId, 0, entry.getValue());
                 item.setOnMenuItemClickListener(
                         ignored -> handleMenuItem(actionBar, resources, itemId));
             }
@@ -171,20 +187,20 @@ final class FilterUi {
             presenterClass.getMethod(RecorderSymbols.POPUP_SHOW_METHOD).invoke(presenter);
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             Log.e(TAG, "Unable to show MIUIX popup menu", ignored);
-            showMiuixMenuDialog(actionBar, resources, itemIds, labels);
+            showMiuixMenuDialog(actionBar, resources, items);
         }
     }
 
     private static void showMiuixMenuDialog(
-            View actionBar, Resources resources, int[] itemIds, String[] labels) {
+            View actionBar, Resources resources, Map<Integer, String> items) {
         Context context = actionBar.getContext();
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
         Dialog[] shown = new Dialog[1];
-        for (int i = 0; i < itemIds.length; i++) {
-            int itemId = itemIds[i];
+        for (var entry : items.entrySet()) {
+            int itemId = entry.getKey();
             TextView row = createMiuixTextView(context);
-            row.setText(labels[i]);
+            row.setText(entry.getValue());
             row.setTextColor(resolveColor(context, android.R.attr.textColorPrimary, 0xff000000));
             row.setTextSize(18);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -217,9 +233,66 @@ final class FilterUi {
             case MENU_DATE -> showDateDialog(context, resources);
             case MENU_TRANSCRIPTION -> showTranscriptionDialog(context, resources);
             case MENU_CLEAR -> applyState(context, FilterState.EMPTY);
+            case MENU_CANCEL_TRANSCRIPTIONS -> cancelTranscriptions(actionBar, resources);
             default -> throw new IllegalStateException("Unknown filter item: " + itemId);
         }
         return true;
+    }
+
+    private static void cancelTranscriptions(View actionBar, Resources resources) {
+        Context context = actionBar.getContext();
+        CompletableFuture.supplyAsync(() -> TranscriptionCancellation.snapshot(context), TranscriptionHook.EXECUTOR)
+                .whenCompleteAsync((snapshot, error) -> {
+                    if (!actionBar.isAttachedToWindow() || !actionBar.isShown()) {
+                        return;
+                    }
+                    if (error != null) {
+                        Log.w(TAG, "Unable to read transcription queue", error);
+                        Toast.makeText(context, resources.getString(R.string.transcription_status_error),
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (snapshot.size() == 0) {
+                        Toast.makeText(context, resources.getString(R.string.transcriptions_cancelled, 0),
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    TextView message = createMiuixTextView(context);
+                    message.setText(snapshot.atRisk() == 0
+                            ? resources.getString(R.string.cancel_transcriptions_prompt)
+                            : resources.getQuantityString(R.plurals.cancel_retranscription_warning,
+                                    snapshot.atRisk(), snapshot.atRisk()));
+                    int padding = dp(context, 24);
+                    message.setPadding(padding, dp(context, 8), padding, dp(context, 8));
+                    message.setTextSize(16);
+                    message.setTextColor(resolveColor(context, android.R.attr.textColorPrimary, 0xff000000));
+                    showMiuixDialog(context, resources.getString(R.string.cancel_transcriptions), message,
+                            resources.getString(R.string.confirm_cancellation),
+                            (dialog, which) -> cancelSnapshot(context, resources, snapshot),
+                            resources.getString(R.string.keep_transcribing));
+                }, context.getMainExecutor());
+    }
+
+    private static void cancelSnapshot(
+            Context context, Resources resources, TranscriptionCancellation.Snapshot snapshot) {
+        TranscriptionHook.EXECUTOR.execute(() -> {
+            String message;
+            try {
+                var result = TranscriptionCancellation.cancel(context, snapshot);
+                message = resources.getString(R.string.transcriptions_cancelled, result.cancelled());
+                if (result.skipped() > 0) {
+                    message += resources.getString(R.string.transcriptions_cancel_skipped, result.skipped());
+                }
+                if (result.failed() > 0) {
+                    message += resources.getString(R.string.transcriptions_cancel_failed, result.failed());
+                }
+            } catch (RuntimeException exception) {
+                Log.e(TAG, "Unable to cancel transcriptions", exception);
+                message = resources.getString(R.string.cancel_transcriptions_error);
+            }
+            String feedback = message;
+            context.getMainExecutor().execute(() -> Toast.makeText(context, feedback, Toast.LENGTH_LONG).show());
+        });
     }
 
     private static void showLocationDialog(Context targetContext, Resources resources) {

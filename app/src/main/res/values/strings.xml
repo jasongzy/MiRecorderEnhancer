@@ -51,6 +51,18 @@
     <string name="transcripts_delete_skipped">Recordings with text deleted: %1$d. Skipped: %2$d</string>
     <string name="transcripts_delete_error">Couldn’t delete text</string>
     <string name="transcription_status_error">Couldn’t check transcription status</string>
+    <string name="cancel_transcriptions">Cancel all transcription tasks</string>
+    <string name="cancel_transcriptions_prompt">Cancel all active and queued transcription tasks?</string>
+    <plurals name="cancel_retranscription_warning">
+        <item quantity="one">%1$d recording already has a transcript. Cancelling may cause that transcript to be lost.</item>
+        <item quantity="other">%1$d recordings already have transcripts. Cancelling may cause those transcripts to be lost.</item>
+    </plurals>
+    <string name="keep_transcribing">Keep transcribing</string>
+    <string name="confirm_cancellation">Cancel all</string>
+    <string name="transcriptions_cancelled">Transcriptions cancelled: %1$d</string>
+    <string name="transcriptions_cancel_skipped">" · Skipped: %1$d"</string>
+    <string name="transcriptions_cancel_failed">" · Failed: %1$d"</string>
+    <string name="cancel_transcriptions_error">Couldn’t cancel transcriptions</string>
     <string name="clear_filters">Clear filters</string>
     <string name="duration_less_than">Less than</string>
     <string name="duration_at_least">At least</string>

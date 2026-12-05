@@ -48,7 +48,7 @@ final class TranscriptionHook {
     private static final int DELETE_TEXT_ID = 0x6d720002;
     private static final Uri SENTENCES = Uri.parse("content://records/recognition_sentence");
     private static final int HASH_BATCH_SIZE = 900;
-    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
+    static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "MiRecorderEnhancer-Transcription");
         thread.setDaemon(true);
         return thread;

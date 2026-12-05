@@ -48,6 +48,17 @@
     <string name="transcripts_delete_skipped">已删除 %1$d 条录音的文字，跳过 %2$d 条</string>
     <string name="transcripts_delete_error">删除文字失败</string>
     <string name="transcription_status_error">无法读取录音的转写状态</string>
+    <string name="cancel_transcriptions">取消全部转写任务</string>
+    <string name="cancel_transcriptions_prompt">确定取消正在进行和排队中的转写任务吗？</string>
+    <plurals name="cancel_retranscription_warning">
+        <item quantity="other">有 %1$d 条录音已有转写结果，取消重新转写可能会丢失这些结果</item>
+    </plurals>
+    <string name="keep_transcribing">继续转写</string>
+    <string name="confirm_cancellation">确认取消</string>
+    <string name="transcriptions_cancelled">已取消 %1$d 条转写</string>
+    <string name="transcriptions_cancel_skipped">，跳过 %1$d 条</string>
+    <string name="transcriptions_cancel_failed">，失败 %1$d 条</string>
+    <string name="cancel_transcriptions_error">取消转写失败</string>
     <string name="clear_filters">清除筛选</string>
     <string name="duration_less_than">少于</string>
     <string name="duration_at_least">不少于</string>

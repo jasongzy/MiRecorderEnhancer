@@ -25,6 +25,7 @@ final class RecorderHook {
         installSafely("Record query hook", this::installQueryHook);
         installSafely("Filter UI hook", this::installUiHook);
         installSafely("Transcription hook", this::installTranscriptionHook);
+        installSafely("Transcription cancellation", () -> TranscriptionCancellation.install(module, classLoader));
     }
 
     private void installQueryHook() throws ReflectiveOperationException {

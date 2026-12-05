@@ -11,6 +11,7 @@
   - Date: any date range
   - Transcription status: transcribed or not transcribed
 - Transcribe or delete text for one or more recordings at once. When transcribing, you can skip or re-transcribe recordings that already have a transcript.
+- When transcription tasks are active or queued, choose “Cancel all transcription tasks” from the filter menu.
 
 ## 📥 Installation
 
