@@ -41,6 +41,15 @@
         <item quantity="other">%1$d selected recordings already have transcripts</item>
     </plurals>
     <string name="skip_transcribed">Skip transcribed recordings</string>
+    <string name="delete_text">Delete text</string>
+    <plurals name="confirm_delete_transcripts">
+        <item quantity="one">Permanently delete the local transcript, translations and AI summaries for this recording? The audio will be kept.</item>
+        <item quantity="other">Permanently delete local transcripts, translations and AI summaries for %1$d recordings? The audio will be kept.</item>
+    </plurals>
+    <string name="delete_action">Delete</string>
+    <string name="transcripts_deleted">Recordings with text deleted: %1$d</string>
+    <string name="transcripts_delete_skipped">Recordings with text deleted: %1$d. Skipped: %2$d</string>
+    <string name="transcripts_delete_error">Couldn’t delete text</string>
     <string name="transcription_status_error">Couldn’t check transcription status</string>
     <string name="clear_filters">Clear filters</string>
     <string name="duration_less_than">Less than</string>

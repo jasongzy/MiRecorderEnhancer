@@ -39,6 +39,14 @@
         <item quantity="other">所选录音中有 %1$d 条已有转写结果</item>
     </plurals>
     <string name="skip_transcribed">跳过已转写录音</string>
+    <string name="delete_text">删除文字</string>
+    <plurals name="confirm_delete_transcripts">
+        <item quantity="other">永久删除 %1$d 条录音的本地转写、译文和 AI 摘要？录音文件将保留</item>
+    </plurals>
+    <string name="delete_action">删除</string>
+    <string name="transcripts_deleted">已删除 %1$d 条录音的文字</string>
+    <string name="transcripts_delete_skipped">已删除 %1$d 条录音的文字，跳过 %2$d 条</string>
+    <string name="transcripts_delete_error">删除文字失败</string>
     <string name="transcription_status_error">无法读取录音的转写状态</string>
     <string name="clear_filters">清除筛选</string>
     <string name="duration_less_than">少于</string>

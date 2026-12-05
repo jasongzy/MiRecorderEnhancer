@@ -7,12 +7,18 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.database.ContentObserver;
 import android.database.Cursor;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.ActionMode;
 import android.view.ContextMenu;
 import android.view.Menu;
@@ -39,6 +45,8 @@ import io.github.libxposed.api.XposedModule;
 final class TranscriptionHook {
     private static final String TAG = "MiRecorderEnhancer";
     private static final int TRANSCRIBE_ITEM_ID = 0x6d720001;
+    private static final int DELETE_TEXT_ID = 0x6d720002;
+    private static final Uri SENTENCES = Uri.parse("content://records/recognition_sentence");
     private static final int HASH_BATCH_SIZE = 900;
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "MiRecorderEnhancer-Transcription");
@@ -48,6 +56,12 @@ final class TranscriptionHook {
 
     private final XposedModule module;
     private final ClassLoader classLoader;
+    private Set<String> transcriptHashes = Set.of();
+    private Object activeCallback;
+    private MenuItem transcribeItem;
+    private MenuItem deleteTextItem;
+    private boolean observing;
+    private boolean refreshPending;
     private Field recordAdapterField;
     private Field callbackFragmentField;
     private Field contextMenuPositionField;
@@ -71,6 +85,17 @@ final class TranscriptionHook {
     void install() throws ReflectiveOperationException {
         Class<?> recordsFragment = Class.forName(RecorderSymbols.RECORDS_FRAGMENT_CLASS, false, classLoader);
         resolveSharedSymbols(recordsFragment);
+        installPart("transcript menu status", () -> {
+            module.hook(recordsFragment.getDeclaredMethod("onStart")).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    observeTranscripts(getActivity(chain.getThisObject()).getApplicationContext());
+                } catch (ReflectiveOperationException | RuntimeException exception) {
+                    module.log(Log.WARN, TAG, "Unable to observe transcripts", exception);
+                }
+                return result;
+            });
+        });
         installPart("single transcription action", () -> {
             recordAtPositionMethod = recordAdapterField.getType().getMethod(
                     RecorderSymbols.RECORD_AT_POSITION_METHOD, int.class);
@@ -128,7 +153,8 @@ final class TranscriptionHook {
         module.hook(createMenu).intercept(chain -> {
             Object result = chain.proceed();
             try {
-                addContextMenuItem((ContextMenu) chain.getArg(0), (View) chain.getArg(1));
+                addContextMenuItem((ContextMenu) chain.getArg(0), (View) chain.getArg(1),
+                        chain.getThisObject(), (ContextMenu.ContextMenuInfo) chain.getArg(2));
             } catch (Throwable throwable) {
                 module.log(Log.ERROR, TAG, "Failed to add single transcription action", throwable);
             }
@@ -138,13 +164,13 @@ final class TranscriptionHook {
         Method selectItem = recordsFragment.getDeclaredMethod("onContextItemSelected", MenuItem.class);
         module.hook(selectItem).intercept(chain -> {
             MenuItem item = (MenuItem) chain.getArg(0);
-            if (item.getItemId() != TRANSCRIBE_ITEM_ID) {
+            if (item.getItemId() != TRANSCRIBE_ITEM_ID && item.getItemId() != DELETE_TEXT_ID) {
                 return chain.proceed();
             }
             try {
                 Object fragment = chain.getThisObject();
                 Object record = getContextRecord(fragment, item.getMenuInfo());
-                startTranscription(getActivity(fragment), List.of(record));
+                handleAction(getActivity(fragment), List.of(record), item.getItemId());
             } catch (Throwable throwable) {
                 module.log(Log.ERROR, TAG, "Failed to start single transcription", unwrap(throwable));
             }
@@ -166,18 +192,34 @@ final class TranscriptionHook {
             return result;
         });
 
+        module.hook(callbackClass.getDeclaredMethod("b")).intercept(chain -> {
+            Object result = chain.proceed();
+            if (activeCallback == chain.getThisObject()) {
+                updateDeleteTextAction();
+            }
+            return result;
+        });
+        module.hook(callbackClass.getDeclaredMethod("onDestroyActionMode", ActionMode.class)).intercept(chain -> {
+            if (activeCallback == chain.getThisObject()) {
+                activeCallback = null;
+                transcribeItem = null;
+                deleteTextItem = null;
+            }
+            return chain.proceed();
+        });
+
         Method selectItem = callbackClass.getDeclaredMethod(
                 "onActionItemClicked", ActionMode.class, MenuItem.class);
         module.hook(selectItem).intercept(chain -> {
             MenuItem item = (MenuItem) chain.getArg(1);
-            if (item.getItemId() != TRANSCRIBE_ITEM_ID) {
+            if (item.getItemId() != TRANSCRIBE_ITEM_ID && item.getItemId() != DELETE_TEXT_ID) {
                 return chain.proceed();
             }
             try {
                 Object fragment = getField(callbackFragmentField, chain.getThisObject());
                 List<?> records = getSelectedRecords(fragment);
                 if (!records.isEmpty()) {
-                    startTranscription(getActivity(fragment), List.copyOf(records));
+                    handleAction(getActivity(fragment), List.copyOf(records), item.getItemId());
                 }
                 ((ActionMode) chain.getArg(0)).finish();
             } catch (Throwable throwable) {
@@ -187,7 +229,8 @@ final class TranscriptionHook {
         });
     }
 
-    private void addContextMenuItem(ContextMenu menu, View view) {
+    private void addContextMenuItem(ContextMenu menu, View view, Object fragment, ContextMenu.ContextMenuInfo info)
+            throws ReflectiveOperationException, PackageManager.NameNotFoundException {
         Context context = view.getContext();
         int deleteId = resourceId(context, "menu_delete", "id");
         MenuItem delete = menu.findItem(deleteId);
@@ -195,30 +238,124 @@ final class TranscriptionHook {
             return;
         }
 
-        menu.add(0, TRANSCRIBE_ITEM_ID, 2, targetString(context, "text_btn_recognize"));
+        MenuItem transcribe = menu.add(0, TRANSCRIBE_ITEM_ID, 2, targetString(context, "text_btn_recognize"));
+        if (delete.getIcon() != null) {
+            transcribe.setIcon(resourceId(context, actionIcon(context), "drawable"));
+        }
+        Object record = getContextRecord(fragment, info);
+        if (hasTranscript(record)) {
+            MenuItem remove = menu.add(0, DELETE_TEXT_ID, 2, resources(context).getString(R.string.delete_text));
+            if (delete.getIcon() != null) {
+                remove.setIcon(deleteTextIcon(context));
+            }
+        }
     }
 
-    private void addActionModeItem(Object callback, Menu menu) throws ReflectiveOperationException {
+    private void addActionModeItem(Object callback, Menu menu)
+            throws ReflectiveOperationException, PackageManager.NameNotFoundException {
         if (menu.findItem(TRANSCRIBE_ITEM_ID) != null) {
             return;
         }
         Object fragment = getField(callbackFragmentField, callback);
         Context context = getActivity(fragment);
-        int deleteId = resourceId(context, "menu_delete", "id");
-        MenuItem delete = menu.findItem(deleteId);
-        if (delete == null) {
+        if (menu.findItem(resourceId(context, "menu_delete", "id")) == null) {
             return;
         }
 
         MenuItem transcribe = menu.add(
-                0, TRANSCRIBE_ITEM_ID, 0, targetString(context, "text_btn_recognize"));
+                0, TRANSCRIBE_ITEM_ID, 1, targetString(context, "text_btn_recognize"));
         transcribe.setIcon(resourceId(context, actionIcon(context), "drawable"));
         transcribe.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        try {
-            moveBefore(menu, transcribe, delete);
-        } catch (ReflectiveOperationException | RuntimeException exception) {
-            module.log(Log.WARN, TAG, "Unable to position transcription before delete", exception);
+        MenuItem remove = menu.add(0, DELETE_TEXT_ID, 2, resources(context).getString(R.string.delete_text));
+        remove.setIcon(deleteTextIcon(context));
+        remove.setVisible(false);
+        remove.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        activeCallback = callback;
+        transcribeItem = transcribe;
+        deleteTextItem = remove;
+        updateDeleteTextAction();
+    }
+
+    private Resources resources(Context context) throws PackageManager.NameNotFoundException {
+        return context.getPackageManager().getResourcesForApplication(module.getModuleApplicationInfo());
+    }
+
+    private Drawable deleteTextIcon(Context context) throws PackageManager.NameNotFoundException {
+        Drawable icon = resources(context).getDrawable(R.drawable.ic_delete_text, null).mutate();
+        TypedValue value = new TypedValue();
+        if (context.getTheme().resolveAttribute(android.R.attr.textColorPrimary, value, true)) {
+            icon.setTintList(value.resourceId == 0 ? ColorStateList.valueOf(value.data)
+                    : context.getColorStateList(value.resourceId));
         }
+        return icon;
+    }
+
+    private boolean hasTranscript(Object record) throws ReflectiveOperationException {
+        String hash = (String) record.getClass().getMethod("getSha1").invoke(record);
+        return hash != null && transcriptHashes.contains(hash);
+    }
+
+    private void updateDeleteTextAction() {
+        if (deleteTextItem == null) {
+            return;
+        }
+        boolean visible = false;
+        try {
+            Object fragment = getField(callbackFragmentField, activeCallback);
+            for (Object record : getSelectedRecords(fragment)) {
+                if (hasTranscript(record)) {
+                    visible = true;
+                    break;
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            module.log(Log.WARN, TAG, "Unable to check selected transcripts", exception);
+        }
+        if (deleteTextItem.isVisible() != visible) {
+            transcribeItem.setShowAsAction(visible ? MenuItem.SHOW_AS_ACTION_NEVER : MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            deleteTextItem.setVisible(visible);
+        }
+    }
+
+    private void observeTranscripts(Context app) {
+        if (!observing) {
+            app.getContentResolver().registerContentObserver(SENTENCES, true,
+                    new ContentObserver(new Handler(Looper.getMainLooper())) {
+                        @Override
+                        public void onChange(boolean selfChange) {
+                            refreshTranscriptHashes(app);
+                        }
+                    });
+            observing = true;
+        }
+        refreshTranscriptHashes(app);
+    }
+
+    private void refreshTranscriptHashes(Context app) {
+        if (refreshPending) {
+            return;
+        }
+        refreshPending = true;
+        EXECUTOR.execute(() -> {
+            app.getMainExecutor().execute(() -> refreshPending = false);
+            Set<String> hashes = new HashSet<>();
+            try (Cursor cursor = app.getContentResolver().query(
+                    SENTENCES, new String[] {"DISTINCT sha1"}, null, null, null)) {
+                if (cursor == null) {
+                    return;
+                }
+                while (cursor.moveToNext()) {
+                    hashes.add(cursor.getString(0));
+                }
+            } catch (RuntimeException exception) {
+                module.log(Log.WARN, TAG, "Unable to read transcript hashes", exception);
+                return;
+            }
+            app.getMainExecutor().execute(() -> {
+                transcriptHashes = hashes;
+                updateDeleteTextAction();
+            });
+        });
     }
 
     private String actionIcon(Context context) {
@@ -226,22 +363,6 @@ final class TranscriptionHook {
         return nightMode == Configuration.UI_MODE_NIGHT_YES
                 ? "miuix_action_icon_refresh_dark"
                 : "miuix_action_icon_refresh_light";
-    }
-
-    @SuppressWarnings("unchecked")
-    private void moveBefore(Menu menu, MenuItem item, MenuItem anchor)
-            throws ReflectiveOperationException {
-        Field itemsField = findField(menu.getClass(), RecorderSymbols.MIUIX_MENU_ITEMS_FIELD);
-        List<Object> items = (List<Object>) itemsField.get(menu);
-        if (!items.remove(item)) {
-            throw new IllegalStateException("Transcription menu item is unavailable");
-        }
-        int anchorIndex = items.indexOf(anchor);
-        if (anchorIndex < 0) {
-            throw new IllegalStateException("Delete menu item is unavailable");
-        }
-        items.add(anchorIndex, item);
-        menu.getClass().getMethod("onItemsChanged", boolean.class).invoke(menu, true);
     }
 
     private Object getContextRecord(Object fragment, ContextMenu.ContextMenuInfo menuInfo)
@@ -268,9 +389,8 @@ final class TranscriptionHook {
         return (Activity) activity;
     }
 
-    private void startTranscription(Activity activity, List<?> records) throws PackageManager.NameNotFoundException {
-        Resources resources = activity.getPackageManager()
-                .getResourcesForApplication(module.getModuleApplicationInfo());
+    private void handleAction(Activity activity, List<?> records, int action) throws PackageManager.NameNotFoundException {
+        Resources resources = resources(activity);
         EXECUTOR.execute(() -> {
             try {
                 List<Recording> selection = new ArrayList<>(records.size());
@@ -284,7 +404,15 @@ final class TranscriptionHook {
                         .filter(record -> !transcribed.contains(record.sha1())).collect(Collectors.toList());
                 activity.runOnUiThread(() -> {
                     if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        confirmTranscription(activity, resources, selection, remaining);
+                        if (action == TRANSCRIBE_ITEM_ID) {
+                            confirmTranscription(activity, resources, selection, remaining);
+                        } else if (transcribed.isEmpty()) {
+                            Toast.makeText(activity, resources.getString(R.string.transcripts_deleted, 0),
+                                    Toast.LENGTH_SHORT).show();
+                        } else {
+                            TranscriptDeleteDialog.show(activity, resources, transcribed.size(),
+                                    () -> deleteTranscripts(activity, resources, transcribed));
+                        }
                     }
                 });
             } catch (ReflectiveOperationException | RuntimeException exception) {
@@ -297,7 +425,6 @@ final class TranscriptionHook {
 
     private static Set<String> findTranscribed(Context context, List<Recording> selection) {
         Set<String> result = new HashSet<>();
-        Uri uri = Uri.parse("content://records/recognition_sentence");
         // Keep each query below SQLite's legacy limit of 999 bind parameters.
         for (int start = 0; start < selection.size(); start += HASH_BATCH_SIZE) {
             List<Recording> batch = selection.subList(start, Math.min(start + HASH_BATCH_SIZE, selection.size()));
@@ -307,7 +434,7 @@ final class TranscriptionHook {
                 continue;
             }
             String parameters = String.join(",", Collections.nCopies(hashes.length, "?"));
-            try (Cursor cursor = context.getContentResolver().query(uri, new String[] {"DISTINCT sha1"},
+            try (Cursor cursor = context.getContentResolver().query(SENTENCES, new String[] {"DISTINCT sha1"},
                     "sha1 IN (" + parameters + ")", hashes, null)) {
                 if (cursor == null) {
                     throw new IllegalStateException("Recorder returned no transcription status cursor");
@@ -336,10 +463,45 @@ final class TranscriptionHook {
         showChoices(activity, title, actions, (dialog, position) -> {
             if (position == 0) {
                 chooseLanguage(activity, selection, 0);
-            } else {
+            } else if (position == 1) {
                 chooseLanguage(activity, remaining, count);
             }
         });
+    }
+
+    private void deleteTranscripts(Activity activity, Resources resources, Set<String> hashes) {
+        Context context = activity.getApplicationContext();
+        EXECUTOR.execute(() -> {
+            String message;
+            try {
+                int removed = TranscriptRemoval.remove(context, hashes);
+                if (removed > 0) {
+                    activity.runOnUiThread(() -> refreshTranscriptPreviews(activity));
+                }
+                int skipped = hashes.size() - removed;
+                message = resources.getString(skipped == 0 ? R.string.transcripts_deleted
+                        : R.string.transcripts_delete_skipped, removed, skipped);
+            } catch (ReflectiveOperationException | RuntimeException exception) {
+                module.log(Log.ERROR, TAG, "Failed to delete transcripts", unwrap(exception));
+                message = resources.getString(R.string.transcripts_delete_error);
+            }
+            String result = message;
+            context.getMainExecutor().execute(() -> Toast.makeText(context, result, Toast.LENGTH_LONG).show());
+        });
+    }
+
+    private void refreshTranscriptPreviews(Activity activity) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        try {
+            Object service = activity.getClass().getMethod(RecorderSymbols.RECORD_ACTIVITY_SERVICE_METHOD).invoke(activity);
+            if (service != null) {
+                service.getClass().getMethod(RecorderSymbols.RELOAD_TRANSCRIPTS_METHOD).invoke(service);
+            }
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            module.log(Log.WARN, TAG, "Failed to refresh transcript previews", unwrap(exception));
+        }
     }
 
     @SuppressWarnings("unchecked")

@@ -10,7 +10,7 @@
   - Duration: less than or at least any number of seconds
   - Date: any date range
   - Transcription status: transcribed or not transcribed
-- Transcribe one or more recordings, with the option to skip or re-transcribe those that already have transcripts.
+- Transcribe or delete text for one or more recordings at once. When transcribing, you can skip or re-transcribe recordings that already have a transcript.
 
 ## 📥 Installation
 

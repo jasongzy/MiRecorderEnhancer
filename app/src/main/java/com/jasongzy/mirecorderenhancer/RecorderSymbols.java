@@ -22,6 +22,7 @@ final class RecorderSymbols {
     static final String RECOGNITION_LANGUAGES_METHOD = "v";
     static final String RECOGNITION_LANGUAGE_TYPES_METHOD = "u";
     static final String RECORD_ACTIVITY_SERVICE_METHOD = "u";
+    static final String RELOAD_TRANSCRIPTS_METHOD = "B";
     static final String RECOGNITION_ENQUEUE_METHOD = "J";
     static final String RECOGNITION_CONFIG_LANGUAGE_FIELD = "a";
     static final String RECOGNITION_CONFIG_PATH_FIELD = "c";
@@ -38,7 +39,6 @@ final class RecorderSymbols {
             "miuix.appcompat.internal.view.menu.MenuBuilder";
     static final String MIUIX_MENU_PRESENTER_CLASS =
             "miuix.appcompat.internal.view.menu.i";
-    static final String MIUIX_MENU_ITEMS_FIELD = "mItems";
     static final String ACTION_BAR_PRESENTER_FIELD = "h";
     static final String MENU_PRESENTER_CONTEXT_FIELD = "b";
     static final String MENU_PRESENTER_HOST_FIELD = "K";
