@@ -1,6 +1,6 @@
 <h1 align="center">Mi Recorder Enhancer</h1>
 
-[中文文档](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
 ## ✨ Features
 

@@ -1,6 +1,6 @@
 <h1 align="center">小米录音机增强</h1>
 
-[English Doc](README.md)
+[English](README.md) | 简体中文
 
 ## ✨ 功能
 
