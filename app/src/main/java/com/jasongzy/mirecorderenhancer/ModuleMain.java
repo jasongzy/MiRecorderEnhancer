@@ -12,7 +12,9 @@ public final class ModuleMain extends XposedModule {
         if (!RecorderSymbols.PACKAGE.equals(param.getPackageName())) {
             return;
         }
-        new RecorderHook(this, param.getClassLoader()).install();
+        ClassLoader loader = param.getClassLoader();
+        RecorderSymbols.selectHost(loader);
+        new RecorderHook(this, loader).install();
         log(Log.INFO, TAG, "Recorder hook installation completed");
     }
 }

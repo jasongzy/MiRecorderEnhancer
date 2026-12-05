@@ -3,8 +3,10 @@ package com.jasongzy.mirecorderenhancer;
 import android.annotation.SuppressLint;
 import android.net.Uri;
 import android.util.Log;
+import android.view.Menu;
 import android.view.View;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedModule;
@@ -55,6 +57,21 @@ final class RecorderHook {
     }
 
     private void installUiHook() throws ReflectiveOperationException {
+        if (RecorderSymbols.isRecorder820()) {
+            Class<?> delegate = Class.forName("miuix.appcompat.app.c", false, classLoader);
+            Class<?> menuClass = Class.forName(RecorderSymbols.MIUIX_MENU_BUILDER_CLASS, false, classLoader);
+            Field actionBar = delegate.getField("b");
+            module.hook(delegate.getDeclaredMethod("B", menuClass)).intercept(chain -> {
+                try {
+                    FilterUi.addFilterAction((View) actionBar.get(chain.getThisObject()),
+                            module.getModuleApplicationInfo(), (Menu) chain.getArg(0));
+                } catch (Exception exception) {
+                    module.log(Log.ERROR, TAG, "Failed to add filter menu action", exception);
+                }
+                return chain.proceed();
+            });
+            return;
+        }
         Class<?> actionBarClass = Class.forName(RecorderSymbols.ACTION_BAR_CLASS, false, classLoader);
         Method setEndView = actionBarClass.getDeclaredMethod("setEndView", View.class);
         module.hook(setEndView).intercept(chain -> {

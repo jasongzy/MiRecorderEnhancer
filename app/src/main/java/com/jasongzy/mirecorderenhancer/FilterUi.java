@@ -20,6 +20,7 @@ import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -61,12 +62,14 @@ final class FilterUi {
     private static final int MENU_CLEAR = 6;
     private static final int MENU_CANCEL_TRANSCRIPTIONS = 7;
     private static final int MAX_DURATION_SECONDS = 999_999;
+    private static final int FILTER_ACTION_ID = View.generateViewId();
+    private static final RecorderSymbols.Filter SYMBOLS = new RecorderSymbols.Filter();
 
     private FilterUi() {}
 
     static View wrapEndView(View actionBar, ApplicationInfo moduleInfo, View endView)
             throws PackageManager.NameNotFoundException {
-        if (VIEW_TAG.equals(endView.getTag())) {
+        if (endView == null || VIEW_TAG.equals(endView.getTag())) {
             return endView;
         }
         Context targetContext = actionBar.getContext();
@@ -88,6 +91,40 @@ final class FilterUi {
         return actions;
     }
 
+    static void addFilterAction(View actionBar, ApplicationInfo moduleInfo, Menu menu)
+            throws PackageManager.NameNotFoundException {
+        if (actionBar == null || menu == null || menu.findItem(FILTER_ACTION_ID) != null) {
+            return;
+        }
+        Context context = actionBar.getContext();
+        Resources host = context.getResources();
+        MenuItem settings = menu.findItem(host.getIdentifier("action_settings", "id", RecorderSymbols.PACKAGE));
+        if (settings == null) {
+            settings = menu.findItem(host.getIdentifier("settings", "id", RecorderSymbols.PACKAGE));
+        }
+        if (settings == null || !settings.isVisible()) {
+            return;
+        }
+        Resources resources = context.getPackageManager().getResourcesForApplication(moduleInfo);
+        MenuItem filter = menu.add(settings.getGroupId(), FILTER_ACTION_ID, settings.getOrder(),
+                resources.getString(R.string.filter));
+        filter.setIcon(filterIcon(context, resources));
+        filter.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+        filter.setOnMenuItemClickListener(item -> {
+            View anchor = actionBar;
+            try {
+                View itemView = (View) item.getClass().getField("C").get(item);
+                if (itemView != null) {
+                    anchor = itemView;
+                }
+            } catch (ReflectiveOperationException exception) {
+                Log.w(TAG, "Unable to locate filter menu item view", exception);
+            }
+            showMenu(resources, anchor, actionBar);
+            return true;
+        });
+    }
+
     private static ImageButton createButton(Context targetContext, Resources moduleResources) {
         ImageButton button = new ImageButton(targetContext);
         button.setContentDescription(moduleResources.getString(R.string.filter));
@@ -100,15 +137,20 @@ final class FilterUi {
                 && value.resourceId != 0) {
             button.setBackgroundResource(value.resourceId);
         }
+        button.setImageDrawable(filterIcon(targetContext, moduleResources));
+        return button;
+    }
+
+    private static Drawable filterIcon(Context targetContext, Resources moduleResources) {
         Drawable icon = moduleResources.getDrawable(R.drawable.ic_filter_list, null).mutate();
+        TypedValue value = new TypedValue();
         if (targetContext.getTheme().resolveAttribute(android.R.attr.textColorPrimary, value, true)) {
             ColorStateList colors = value.resourceId == 0
                     ? ColorStateList.valueOf(value.data)
                     : targetContext.getColorStateList(value.resourceId);
             icon.setTintList(colors);
         }
-        button.setImageDrawable(icon);
-        return button;
+        return icon;
     }
 
     private static void showMenu(Resources resources, View anchor, View actionBar) {
@@ -151,7 +193,7 @@ final class FilterUi {
         try {
             ClassLoader loader = context.getClassLoader();
             Object actionPresenter = actionBar.getClass()
-                    .getField(RecorderSymbols.ACTION_BAR_PRESENTER_FIELD)
+                    .getField(SYMBOLS.actionPresenter)
                     .get(actionBar);
             if (actionPresenter == null) {
                 throw new IllegalStateException("Action bar presenter is unavailable");
@@ -175,7 +217,7 @@ final class FilterUi {
             }
 
             Class<?> presenterClass = Class.forName(
-                    RecorderSymbols.MIUIX_MENU_PRESENTER_CLASS, false, loader);
+                    SYMBOLS.popupPresenter, false, loader);
             Object presenter = presenterClass
                     .getConstructor(Context.class, menuClass, View.class, View.class, boolean.class)
                     .newInstance(popupContext, menu, anchor, popupHost, true);
@@ -184,7 +226,9 @@ final class FilterUi {
             if (itemLayout != 0) {
                 presenterClass.getField(RecorderSymbols.POPUP_ITEM_LAYOUT_FIELD).setInt(presenter, itemLayout);
             }
-            presenterClass.getMethod(RecorderSymbols.POPUP_SHOW_METHOD).invoke(presenter);
+            if (!Boolean.TRUE.equals(presenterClass.getMethod(SYMBOLS.popupShow).invoke(presenter))) {
+                throw new IllegalStateException("MIUIX popup could not attach to its anchor");
+            }
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             Log.e(TAG, "Unable to show MIUIX popup menu", ignored);
             showMiuixMenuDialog(actionBar, resources, items);
@@ -785,27 +829,27 @@ final class FilterUi {
             Class<?> builderClass = Class.forName(
                     RecorderSymbols.MIUIX_DIALOG_BUILDER_CLASS, false, context.getClassLoader());
             Object builder = builderClass.getConstructor(Context.class).newInstance(context);
-            builderClass.getMethod(RecorderSymbols.DIALOG_TITLE_METHOD, CharSequence.class).invoke(builder, title);
+            builderClass.getMethod(SYMBOLS.dialogTitle, CharSequence.class).invoke(builder, title);
             builderClass
                     .getMethod(
-                            RecorderSymbols.DIALOG_SINGLE_CHOICE_METHOD,
+                            SYMBOLS.dialogSingleChoice,
                             ListAdapter.class,
                             int.class,
                             DialogInterface.OnClickListener.class)
                     .invoke(builder, adapter, checked, itemListener);
             builderClass
                     .getMethod(
-                            RecorderSymbols.DIALOG_POSITIVE_METHOD,
-                            String.class,
+                            SYMBOLS.dialogPositive,
+                            SYMBOLS.buttonText,
                             DialogInterface.OnClickListener.class)
                     .invoke(builder, positive, positiveListener);
             builderClass
                     .getMethod(
-                            RecorderSymbols.DIALOG_NEGATIVE_METHOD,
-                            String.class,
+                            SYMBOLS.dialogNegative,
+                            SYMBOLS.buttonText,
                             DialogInterface.OnClickListener.class)
                     .invoke(builder, negative, null);
-            builderClass.getMethod(RecorderSymbols.DIALOG_SHOW_METHOD).invoke(builder);
+            builderClass.getMethod(SYMBOLS.dialogShow).invoke(builder);
         } catch (ReflectiveOperationException | RuntimeException exception) {
             Log.w(TAG, "MIUIX single-choice dialog unavailable; using Android dialog", exception);
             new AlertDialog.Builder(context)
@@ -828,21 +872,21 @@ final class FilterUi {
             Class<?> builderClass = Class.forName(
                     RecorderSymbols.MIUIX_DIALOG_BUILDER_CLASS, false, context.getClassLoader());
             Object builder = builderClass.getConstructor(Context.class).newInstance(context);
-            builderClass.getMethod(RecorderSymbols.DIALOG_TITLE_METHOD, CharSequence.class).invoke(builder, title);
-            builderClass.getMethod(RecorderSymbols.DIALOG_CONTENT_METHOD, View.class).invoke(builder, content);
+            builderClass.getMethod(SYMBOLS.dialogTitle, CharSequence.class).invoke(builder, title);
+            builderClass.getMethod(SYMBOLS.dialogContent, View.class).invoke(builder, content);
             builderClass
                     .getMethod(
-                            RecorderSymbols.DIALOG_POSITIVE_METHOD,
-                            String.class,
+                            SYMBOLS.dialogPositive,
+                            SYMBOLS.buttonText,
                             DialogInterface.OnClickListener.class)
                     .invoke(builder, positive, listener);
             builderClass
                     .getMethod(
-                            RecorderSymbols.DIALOG_NEGATIVE_METHOD,
-                            String.class,
+                            SYMBOLS.dialogNegative,
+                            SYMBOLS.buttonText,
                             DialogInterface.OnClickListener.class)
                     .invoke(builder, negative, null);
-            return (Dialog) builderClass.getMethod(RecorderSymbols.DIALOG_SHOW_METHOD).invoke(builder);
+            return (Dialog) builderClass.getMethod(SYMBOLS.dialogShow).invoke(builder);
         } catch (ReflectiveOperationException | ClassCastException exception) {
             Log.w(TAG, "MIUIX content dialog unavailable; using Android dialog", exception);
             return new AlertDialog.Builder(context)
@@ -859,9 +903,9 @@ final class FilterUi {
             Class<?> builderClass = Class.forName(
                     RecorderSymbols.MIUIX_DIALOG_BUILDER_CLASS, false, context.getClassLoader());
             Object builder = builderClass.getConstructor(Context.class).newInstance(context);
-            builderClass.getMethod(RecorderSymbols.DIALOG_TITLE_METHOD, CharSequence.class).invoke(builder, title);
-            builderClass.getMethod(RecorderSymbols.DIALOG_CONTENT_METHOD, View.class).invoke(builder, content);
-            return (Dialog) builderClass.getMethod(RecorderSymbols.DIALOG_SHOW_METHOD).invoke(builder);
+            builderClass.getMethod(SYMBOLS.dialogTitle, CharSequence.class).invoke(builder, title);
+            builderClass.getMethod(SYMBOLS.dialogContent, View.class).invoke(builder, content);
+            return (Dialog) builderClass.getMethod(SYMBOLS.dialogShow).invoke(builder);
         } catch (ReflectiveOperationException | ClassCastException exception) {
             Log.w(TAG, "MIUIX menu dialog unavailable; using Android dialog", exception);
             return new AlertDialog.Builder(context).setTitle(title).setView(content).show();

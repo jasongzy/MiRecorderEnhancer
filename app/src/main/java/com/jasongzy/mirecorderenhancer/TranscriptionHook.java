@@ -30,6 +30,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -62,6 +63,7 @@ final class TranscriptionHook {
     private MenuItem deleteTextItem;
     private boolean observing;
     private boolean refreshPending;
+    private final RecorderSymbols.Transcription symbols = new RecorderSymbols.Transcription();
     private Field recordAdapterField;
     private Field callbackFragmentField;
     private Field contextMenuPositionField;
@@ -75,7 +77,6 @@ final class TranscriptionHook {
     private Field recognitionLanguageField;
     private Field recognitionPathField;
     private Field recognitionSha1Field;
-    private Field recognitionPackageField;
 
     TranscriptionHook(XposedModule module, ClassLoader classLoader) {
         this.module = module;
@@ -83,7 +84,7 @@ final class TranscriptionHook {
     }
 
     void install() throws ReflectiveOperationException {
-        Class<?> recordsFragment = Class.forName(RecorderSymbols.RECORDS_FRAGMENT_CLASS, false, classLoader);
+        Class<?> recordsFragment = Class.forName(symbols.recordsFragment, false, classLoader);
         resolveSharedSymbols(recordsFragment);
         installPart("transcript menu status", () -> {
             module.hook(recordsFragment.getDeclaredMethod("onStart")).intercept(chain -> {
@@ -98,18 +99,17 @@ final class TranscriptionHook {
         });
         installPart("single transcription action", () -> {
             recordAtPositionMethod = recordAdapterField.getType().getMethod(
-                    RecorderSymbols.RECORD_AT_POSITION_METHOD, int.class);
+                    symbols.recordAtPosition, int.class);
             Class<?> menuInfoClass =
-                    Class.forName(RecorderSymbols.CONTEXT_MENU_INFO_CLASS, false, classLoader);
+                    Class.forName(symbols.contextMenuInfo, false, classLoader);
             contextMenuPositionField =
                     findField(menuInfoClass, RecorderSymbols.CONTEXT_MENU_POSITION_FIELD);
             hookContextMenu(recordsFragment);
         });
         installPart("batch transcription action", () -> {
-            selectedRecordsMethod = recordAdapterField.getType().getMethod(
-                    RecorderSymbols.SELECTED_RECORDS_METHOD);
+            selectedRecordsMethod = recordAdapterField.getType().getMethod(symbols.selectedRecords);
             Class<?> actionModeCallback =
-                    Class.forName(RecorderSymbols.ACTION_MODE_CALLBACK_CLASS, false, classLoader);
+                    Class.forName(symbols.actionModeCallback, false, classLoader);
             callbackFragmentField =
                     findField(actionModeCallback, RecorderSymbols.CALLBACK_FRAGMENT_FIELD);
             hookActionMode(actionModeCallback);
@@ -118,25 +118,21 @@ final class TranscriptionHook {
 
     private void resolveSharedSymbols(Class<?> recordsFragment)
             throws ReflectiveOperationException {
-        recordAdapterField = findField(recordsFragment, RecorderSymbols.RECORD_ADAPTER_FIELD);
+        recordAdapterField = findField(recordsFragment, symbols.recordAdapter);
 
-        Class<?> utils = Class.forName(RecorderSymbols.RECOGNITION_UTILS_CLASS, false, classLoader);
-        recognitionLanguagesMethod = utils.getMethod(RecorderSymbols.RECOGNITION_LANGUAGES_METHOD);
-        recognitionLanguageTypesMethod = utils.getMethod(RecorderSymbols.RECOGNITION_LANGUAGE_TYPES_METHOD);
+        Class<?> utils = Class.forName(symbols.recognitionUtils, false, classLoader);
+        recognitionLanguagesMethod = utils.getMethod(symbols.languages);
+        recognitionLanguageTypesMethod = utils.getMethod(symbols.languageTypes);
 
-        Class<?> recognitionConfigClass =
-                Class.forName(RecorderSymbols.RECOGNITION_CONFIG_CLASS, false, classLoader);
+        Class<?> recognitionConfigClass = Class.forName(symbols.config, false, classLoader);
         recognitionTaskClass = Class.forName(RecorderSymbols.RECOGNITION_TASK_CLASS, false, classLoader);
-        recognitionConfigConstructor = recognitionConfigClass.getConstructor();
+        recognitionConfigConstructor = RecorderSymbols.isRecorder820()
+                ? recognitionConfigClass.getConstructor(int.class) : recognitionConfigClass.getConstructor();
         recognitionTaskConstructor = recognitionTaskClass.getConstructor(recognitionConfigClass);
         recognitionLanguageField = findField(
                 recognitionConfigClass, RecorderSymbols.RECOGNITION_CONFIG_LANGUAGE_FIELD);
-        recognitionPathField =
-                findField(recognitionConfigClass, RecorderSymbols.RECOGNITION_CONFIG_PATH_FIELD);
-        recognitionSha1Field =
-                findField(recognitionConfigClass, RecorderSymbols.RECOGNITION_CONFIG_SHA1_FIELD);
-        recognitionPackageField =
-                findField(recognitionConfigClass, RecorderSymbols.RECOGNITION_CONFIG_PACKAGE_FIELD);
+        recognitionPathField = findField(recognitionConfigClass, symbols.configPath);
+        recognitionSha1Field = findField(recognitionConfigClass, symbols.configSha1);
     }
 
     private void installPart(String name, HookInstaller installer) {
@@ -495,9 +491,9 @@ final class TranscriptionHook {
             return;
         }
         try {
-            Object service = activity.getClass().getMethod(RecorderSymbols.RECORD_ACTIVITY_SERVICE_METHOD).invoke(activity);
+            Object service = activity.getClass().getMethod(symbols.service).invoke(activity);
             if (service != null) {
-                service.getClass().getMethod(RecorderSymbols.RELOAD_TRANSCRIPTS_METHOD).invoke(service);
+                service.getClass().getMethod(symbols.reloadTranscripts).invoke(service);
             }
         } catch (ReflectiveOperationException | RuntimeException exception) {
             module.log(Log.WARN, TAG, "Failed to refresh transcript previews", unwrap(exception));
@@ -511,8 +507,7 @@ final class TranscriptionHook {
             return;
         }
         try {
-            Object service = activity.getClass().getMethod(RecorderSymbols.RECORD_ACTIVITY_SERVICE_METHOD)
-                    .invoke(activity);
+            Object service = activity.getClass().getMethod(symbols.service).invoke(activity);
             if (service == null) {
                 Toast.makeText(activity, targetString(activity, "recognition_error_engine"), Toast.LENGTH_SHORT).show();
                 return;
@@ -532,6 +527,10 @@ final class TranscriptionHook {
             DialogInterface.OnClickListener listener) {
         String cancel = targetString(activity, "recognition_language_dialog_cancel");
         try {
+            if (RecorderSymbols.isRecorder820()) {
+                showChoiceOverlay(activity, title, cancel, items, listener);
+                return;
+            }
             Class<?> type = Class.forName(RecorderSymbols.RECOGNITION_DIALOG_BUILDER_CLASS, false, classLoader);
             Object builder = type.getConstructor(Context.class).newInstance(activity);
             findField(type, RecorderSymbols.RECOGNITION_DIALOG_TITLE_FIELD).set(builder, title);
@@ -545,6 +544,23 @@ final class TranscriptionHook {
             new AlertDialog.Builder(activity).setTitle(title).setItems(items, listener)
                     .setNegativeButton(cancel, null).show();
         }
+    }
+
+    private void showChoiceOverlay(Activity activity, String title, String cancel, CharSequence[] items,
+            DialogInterface.OnClickListener listener) throws ReflectiveOperationException {
+        Class<?> type = Class.forName(RecorderSymbols.RECOGNITION_OVERLAY_CLASS, false, classLoader);
+        Class<?> select = Class.forName(RecorderSymbols.RECOGNITION_OVERLAY_SELECT_CLASS, false, classLoader);
+        Class<?> dismiss = Class.forName(RecorderSymbols.RECOGNITION_OVERLAY_CANCEL_CLASS, false, classLoader);
+        Object onSelect = Proxy.newProxyInstance(classLoader, new Class<?>[] {select}, (proxy, method, args) -> {
+            if (method.getDeclaringClass() == Object.class) {
+                return method.getName().equals("equals") ? proxy == args[0] : method.invoke(listener, args);
+            }
+            listener.onClick(null, (int) args[0]);
+            return null;
+        });
+        type.getMethod("e", Activity.class, ArrayList.class, String.class, String.class, select, dismiss)
+                .invoke(type.getConstructor().newInstance(), activity, new ArrayList<>(List.of(items)),
+                        title, cancel, onSelect, null);
     }
 
     private void enqueueAsync(
@@ -576,8 +592,7 @@ final class TranscriptionHook {
 
     private EnqueueResult enqueue(Object service, List<Recording> records, int languageType, int skipped)
             throws ReflectiveOperationException {
-        Method enqueue = service.getClass().getMethod(
-                RecorderSymbols.RECOGNITION_ENQUEUE_METHOD, recognitionTaskClass);
+        Method enqueue = service.getClass().getMethod(symbols.enqueue, recognitionTaskClass);
         int submitted = 0;
         for (Recording record : records) {
             String path = record.path();
@@ -586,11 +601,11 @@ final class TranscriptionHook {
                 skipped++;
                 continue;
             }
-            Object config = recognitionConfigConstructor.newInstance();
+            Object config = RecorderSymbols.isRecorder820()
+                    ? recognitionConfigConstructor.newInstance(1) : recognitionConfigConstructor.newInstance();
             setField(recognitionLanguageField, config, languageType);
             setField(recognitionPathField, config, path);
             setField(recognitionSha1Field, config, sha1);
-            setField(recognitionPackageField, config, RecorderSymbols.PACKAGE);
             enqueue.invoke(service, recognitionTaskConstructor.newInstance(config));
             submitted++;
         }

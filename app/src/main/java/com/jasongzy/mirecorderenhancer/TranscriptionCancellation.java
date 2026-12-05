@@ -49,6 +49,13 @@ final class TranscriptionCancellation {
                 + exists("recognition_sentence", "sha1", sentence)
                 + exists("translation_sentence", "sha1", "length(translation_result)>0")
                 + exists("summary", "sha1", "length(summary_result)>0");
+        if (RecorderSymbols.isRecorder820()) {
+            // The recorder stores even an empty transcript as a 20-byte gzip stream.
+            risk += exists("polish_result", "file_sha1", sentence)
+                    + exists("transcription_content", "file_sha1", "seq=0 AND length(chunk)>20")
+                    + exists("transcription_records", "file_sha1", "length(original_content)>0")
+                    + exists("outline_summary", "sha1", "length(outline_result)>0");
+        }
         return "(" + risk + ")";
     }
 
@@ -169,7 +176,7 @@ final class TranscriptionCancellation {
     static void install(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> serviceClass = loader.loadClass(SERVICE);
         Field handlerField = serviceClass.getField("a");
-        Field managerField = loader.loadClass("v1.l").getField("a");
+        Field managerField = loader.loadClass(RecorderSymbols.isRecorder820() ? "t1.u" : "v1.l").getField("a");
         Field queueField = managerField.getType().getField("a");
         Field currentField = managerField.getType().getField("g");
         Class<?> taskClass = loader.loadClass(RecorderSymbols.RECOGNITION_TASK_CLASS);

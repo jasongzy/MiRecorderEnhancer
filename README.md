@@ -19,6 +19,6 @@ Download the APK from the [latest GitHub release](https://github.com/jasongzy/Mi
 
 - Android 13 or newer
 - LSPosed with modern Xposed API support
-- Xiaomi Recorder: verified on `7.8.9.9`
+- Xiaomi Recorder: verified on `7.8.9.9` and `8.2.0-99d630057`
 
 Enable Mi Recorder Enhancer in LSPosed, then restart Xiaomi Recorder. The module declares `com.android.soundrecorder` as its static scope.
