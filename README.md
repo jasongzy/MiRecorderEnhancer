@@ -6,6 +6,7 @@
 
 - Conditional filtering
   - Storage location: local, synced, or cloud-only
+  - Source app: choose from apps in your recording library (e.g., WeChat or Tencent Meeting)
   - Duration: less than or at least any number of seconds
   - Date: any date range
   - Transcription status: transcribed or not transcribed

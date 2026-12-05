@@ -33,8 +33,8 @@ final class RecorderHook {
                 "query", Uri.class, String[].class, String.class, String[].class, String.class);
         module.hook(query).intercept(chain -> {
             Object[] args = null;
-            String predicate = FilterController.get().predicate();
-            if (!predicate.isEmpty()) {
+            FilterState state = FilterController.get();
+            if (!state.isEmpty()) {
                 Uri uri = (Uri) chain.getArg(0);
                 String[] projection = (String[]) chain.getArg(1);
                 String sortOrder = (String) chain.getArg(4);
@@ -43,7 +43,7 @@ final class RecorderHook {
                     args = new Object[] {
                         uri,
                         projection,
-                        QueryFilter.appendPredicate((String) chain.getArg(2), predicate),
+                        QueryFilter.appendPredicate((String) chain.getArg(2), state.predicate(path)),
                         chain.getArg(3),
                         sortOrder
                     };

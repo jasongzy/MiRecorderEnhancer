@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
+import android.database.Cursor;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -34,11 +35,16 @@ import android.widget.LinearLayout;
 import android.widget.ListAdapter;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.text.DateFormat;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.IntConsumer;
 
 @SuppressLint("DiscouragedApi")
 final class FilterUi {
@@ -46,10 +52,11 @@ final class FilterUi {
     private static final String VIEW_TAG = "com.jasongzy.mirecorderenhancer.FILTER";
     private static final Uri RECORDS_URI = Uri.parse("content://records/records");
     private static final int MENU_LOCATION = 1;
-    private static final int MENU_DURATION = 2;
-    private static final int MENU_DATE = 3;
-    private static final int MENU_TRANSCRIPTION = 4;
-    private static final int MENU_CLEAR = 5;
+    private static final int MENU_SOURCE_APP = 2;
+    private static final int MENU_DURATION = 3;
+    private static final int MENU_DATE = 4;
+    private static final int MENU_TRANSCRIPTION = 5;
+    private static final int MENU_CLEAR = 6;
     private static final int MAX_DURATION_SECONDS = 999_999;
 
     private FilterUi() {}
@@ -74,7 +81,7 @@ final class FilterUi {
         int buttonSize = dp(targetContext, 48);
         actions.addView(button, new LinearLayout.LayoutParams(buttonSize, buttonSize));
         actions.addView(endView);
-        button.setOnClickListener(view -> showMenu(targetContext, moduleResources, view, actionBar));
+        button.setOnClickListener(view -> showMenu(moduleResources, view, actionBar));
         return actions;
     }
 
@@ -101,29 +108,30 @@ final class FilterUi {
         return button;
     }
 
-    private static void showMenu(Context targetContext, Resources resources, View anchor, View actionBar) {
+    private static void showMenu(Resources resources, View anchor, View actionBar) {
         FilterState state = FilterController.get();
         int[] itemIds = state.isEmpty()
-                ? new int[] {MENU_LOCATION, MENU_DURATION, MENU_DATE, MENU_TRANSCRIPTION}
-                : new int[] {MENU_LOCATION, MENU_DURATION, MENU_DATE, MENU_TRANSCRIPTION, MENU_CLEAR};
+                ? new int[] {MENU_LOCATION, MENU_SOURCE_APP, MENU_DURATION, MENU_DATE, MENU_TRANSCRIPTION}
+                : new int[] {MENU_LOCATION, MENU_SOURCE_APP, MENU_DURATION, MENU_DATE, MENU_TRANSCRIPTION, MENU_CLEAR};
         String[] labels = {
             resources.getString(R.string.filter_location, resources.getString(state.location().label())),
+            resources.getString(R.string.filter_source_app, sourceAppLabel(resources, state.appType())),
             resources.getString(R.string.filter_duration, durationDescription(resources, state)),
             resources.getString(R.string.filter_date, dateDescription(resources, state)),
             resources.getString(
                     R.string.filter_transcription, resources.getString(state.transcription().label())),
             resources.getString(R.string.clear_filters)
         };
-        showMiuixPopupMenu(targetContext, resources, anchor, actionBar, itemIds, labels);
+        showMiuixPopupMenu(resources, anchor, actionBar, itemIds, labels);
     }
 
     private static void showMiuixPopupMenu(
-            Context context,
             Resources resources,
             View anchor,
             View actionBar,
             int[] itemIds,
             String[] labels) {
+        Context context = actionBar.getContext();
         try {
             ClassLoader loader = context.getClassLoader();
             Object actionPresenter = actionBar.getClass()
@@ -147,7 +155,7 @@ final class FilterUi {
                         .getMethod("add", int.class, int.class, int.class, CharSequence.class)
                         .invoke(menu, 0, itemId, i, labels[i]);
                 item.setOnMenuItemClickListener(
-                        ignored -> handleMenuItem(context, resources, itemId));
+                        ignored -> handleMenuItem(actionBar, resources, itemId));
             }
 
             Class<?> presenterClass = Class.forName(
@@ -163,12 +171,13 @@ final class FilterUi {
             presenterClass.getMethod(RecorderSymbols.POPUP_SHOW_METHOD).invoke(presenter);
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             Log.e(TAG, "Unable to show MIUIX popup menu", ignored);
-            showMiuixMenuDialog(context, resources, itemIds, labels);
+            showMiuixMenuDialog(actionBar, resources, itemIds, labels);
         }
     }
 
     private static void showMiuixMenuDialog(
-            Context context, Resources resources, int[] itemIds, String[] labels) {
+            View actionBar, Resources resources, int[] itemIds, String[] labels) {
+        Context context = actionBar.getContext();
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
         Dialog[] shown = new Dialog[1];
@@ -184,7 +193,7 @@ final class FilterUi {
             row.setBackgroundResource(resolveSelectableBackground(context));
             row.setOnClickListener(view -> {
                 shown[0].dismiss();
-                handleMenuItem(context, resources, itemId);
+                handleMenuItem(actionBar, resources, itemId);
             });
             content.addView(row, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -199,9 +208,11 @@ final class FilterUi {
                 : 0;
     }
 
-    private static boolean handleMenuItem(Context context, Resources resources, int itemId) {
+    private static boolean handleMenuItem(View actionBar, Resources resources, int itemId) {
+        Context context = actionBar.getContext();
         switch (itemId) {
             case MENU_LOCATION -> showLocationDialog(context, resources);
+            case MENU_SOURCE_APP -> showSourceAppDialog(actionBar, resources);
             case MENU_DURATION -> showDurationDialog(context, resources);
             case MENU_DATE -> showDateDialog(context, resources);
             case MENU_TRANSCRIPTION -> showTranscriptionDialog(context, resources);
@@ -213,7 +224,6 @@ final class FilterUi {
 
     private static void showLocationDialog(Context targetContext, Resources resources) {
         FilterState state = FilterController.get();
-        int[] selected = {state.location().ordinal()};
         FilterState.Location[] locations = FilterState.Location.values();
         String[] labels = new String[locations.length];
         for (int i = 0; i < locations.length; i++) {
@@ -221,14 +231,49 @@ final class FilterUi {
         }
         showMiuixSingleChoiceDialog(
                 targetContext,
-                resources.getString(R.string.location),
+                resources, R.string.location,
                 labels,
-                selected[0],
-                (dialog, which) -> selected[0] = which,
-                resources.getString(R.string.apply),
-                (dialog, which) -> applyState(
-                        targetContext, FilterController.get().withLocation(locations[selected[0]])),
-                resources.getString(R.string.cancel));
+                state.location().ordinal(),
+                index -> applyState(targetContext, FilterController.get().withLocation(locations[index])));
+    }
+
+    private static String sourceAppLabel(Resources resources, Integer type) {
+        if (type == null) {
+            return resources.getString(R.string.filter_all);
+        }
+        String[] names = resources.getStringArray(R.array.source_app_names);
+        return type >= 0 && type < names.length ? names[type] : resources.getString(R.string.unknown_app_type, type);
+    }
+
+    private static void showSourceAppDialog(View actionBar, Resources resources) {
+        Context context = actionBar.getContext();
+        CompletableFuture.supplyAsync(() -> {
+            List<Integer> types = new ArrayList<>();
+            types.add(null); // All recordings, including non-app recordings.
+            try (Cursor cursor = context.getContentResolver().query(RECORDS_URI, new String[] {"DISTINCT app_type"},
+                    FilterState.APP_RECORDINGS, null, "app_type ASC")) {
+                if (cursor == null) {
+                    throw new IllegalStateException("Recorder returned no source app cursor");
+                }
+                while (cursor.moveToNext()) {
+                    types.add(cursor.getInt(0));
+                }
+            }
+            return types;
+        }).whenCompleteAsync((types, error) -> {
+            if (!actionBar.isAttachedToWindow() || !actionBar.isShown()) {
+                return;
+            }
+            if (error != null) {
+                Log.w(TAG, "Unable to read recording source apps", error);
+                Toast.makeText(context, resources.getString(R.string.source_apps_unavailable), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String[] labels = types.stream().map(type -> sourceAppLabel(resources, type)).toArray(String[]::new);
+            int checked = Math.max(0, types.indexOf(FilterController.get().appType()));
+            showMiuixSingleChoiceDialog(context, resources, R.string.source_app, labels, checked,
+                    index -> applyState(context, FilterController.get().withAppType(types.get(index))));
+        }, context.getMainExecutor());
     }
 
     private static void showDurationDialog(Context targetContext, Resources resources) {
@@ -339,7 +384,6 @@ final class FilterUi {
 
     private static void showTranscriptionDialog(Context targetContext, Resources resources) {
         FilterState state = FilterController.get();
-        int[] selected = {state.transcription().ordinal()};
         FilterState.Transcription[] statuses = FilterState.Transcription.values();
         String[] labels = new String[statuses.length];
         for (int i = 0; i < statuses.length; i++) {
@@ -347,14 +391,10 @@ final class FilterUi {
         }
         showMiuixSingleChoiceDialog(
                 targetContext,
-                resources.getString(R.string.transcription),
+                resources, R.string.transcription,
                 labels,
-                selected[0],
-                (dialog, which) -> selected[0] = which,
-                resources.getString(R.string.apply),
-                (dialog, which) -> applyState(
-                        targetContext, FilterController.get().withTranscription(statuses[selected[0]])),
-                resources.getString(R.string.cancel));
+                state.transcription().ordinal(),
+                index -> applyState(targetContext, FilterController.get().withTranscription(statuses[index])));
     }
 
     private static void showDateDialog(Context targetContext, Resources resources) {
@@ -655,13 +695,17 @@ final class FilterUi {
 
     private static void showMiuixSingleChoiceDialog(
             Context context,
-            String title,
+            Resources resources,
+            int titleId,
             String[] labels,
             int checked,
-            DialogInterface.OnClickListener itemListener,
-            String positive,
-            DialogInterface.OnClickListener positiveListener,
-            String negative) {
+            IntConsumer onApply) {
+        String title = resources.getString(titleId);
+        String positive = resources.getString(R.string.apply);
+        String negative = resources.getString(R.string.cancel);
+        int[] selected = {checked};
+        DialogInterface.OnClickListener itemListener = (dialog, which) -> selected[0] = which;
+        DialogInterface.OnClickListener positiveListener = (dialog, which) -> onApply.accept(selected[0]);
         try {
             int itemLayout = context.getResources().getIdentifier(
                     "miuix_appcompat_select_dialog_singlechoice", "layout", RecorderSymbols.PACKAGE);

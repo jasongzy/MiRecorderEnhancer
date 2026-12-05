@@ -8,10 +8,26 @@
     <string name="filter_synced">Synced</string>
     <string name="filter_cloud_only">Cloud only</string>
     <string name="filter_location">Location: %1$s</string>
+    <string name="filter_source_app">Source app: %1$s</string>
     <string name="filter_duration">Duration: %1$s</string>
     <string name="filter_date">Date: %1$s</string>
     <string name="filter_transcription">Transcription: %1$s</string>
     <string name="location">Location</string>
+    <string name="source_app">Source app</string>
+    <string name="source_apps_unavailable">Couldn’t load recording sources</string>
+    <string name="unknown_app_type">Unknown app (%1$d)</string>
+    <!-- Indexed by Xiaomi Recorder's app_type. -->
+    <string-array name="source_app_names">
+        <item>Unknown app</item>
+        <item>WeChat</item>
+        <item>WeCom</item>
+        <item>QQ</item>
+        <item>Tencent Meeting</item>
+        <item>DingTalk</item>
+        <item>Feishu</item>
+        <item>Mi Work</item>
+        <item>TIM</item>
+    </string-array>
     <string name="duration">Duration</string>
     <string name="date">Date</string>
     <string name="transcription">Transcription</string>

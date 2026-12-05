@@ -26,14 +26,17 @@ public final class QueryFilterTest {
     @Test
     public void combinesIndependentFilterCategories() {
         FilterState state = FilterState.EMPTY
+                .withAppType(2)
                 .withLocation(FilterState.Location.SYNCED)
                 .withDuration(FilterState.DurationOperator.AT_LEAST, 10)
                 .withDate(1000L, 2000L)
                 .withTranscription(FilterState.Transcription.COMPLETED);
 
         assertEquals(
-                "in_local = 1 AND in_cloud = 1 AND duration >= 10 AND create_time >= 1000 AND create_time < 2000 "
+                "rec_type = 3 AND app_type = 2 AND in_local = 1 AND in_cloud = 1 "
+                        + "AND duration >= 10 AND create_time >= 1000 AND create_time < 2000 "
                         + "AND sha1 IN (SELECT sha1 FROM recognition_sentence WHERE sha1 IS NOT NULL)",
-                state.predicate());
+                state.predicate("records"));
+        assertEquals("0", state.predicate("call_records_view"));
     }
 }
