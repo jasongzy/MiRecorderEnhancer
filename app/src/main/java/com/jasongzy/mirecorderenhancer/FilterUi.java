@@ -434,10 +434,7 @@ final class FilterUi {
         reset.setText(resources.getString(R.string.clear_date_filter));
         reset.setGravity(Gravity.END);
         reset.setPadding(0, dp(targetContext, 8), 0, dp(targetContext, 8));
-        TypedValue accent = new TypedValue();
-        if (targetContext.getTheme().resolveAttribute(android.R.attr.colorAccent, accent, true)) {
-            reset.setTextColor(accent.resourceId == 0 ? accent.data : targetContext.getColor(accent.resourceId));
-        }
+        reset.setTextColor(filterAccent(targetContext));
 
         LinearLayout container = new LinearLayout(targetContext);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -521,7 +518,7 @@ final class FilterUi {
     }
 
     private static void updateSegmentStyles(Context context, TextView[] buttons, int selected) {
-        int accent = resolveColor(context, android.R.attr.colorAccent, 0xff3482ff);
+        int accent = filterAccent(context);
         int primary = resolveColor(context, android.R.attr.textColorPrimary, 0xff000000);
         for (int i = 0; i < buttons.length; i++) {
             boolean active = i == selected;
@@ -673,6 +670,11 @@ final class FilterUi {
         } catch (ReflectiveOperationException | ClassCastException ignored) {
             return new EditText(context);
         }
+    }
+
+    private static int filterAccent(Context context) {
+        int color = context.getResources().getIdentifier("blue_level1", "color", RecorderSymbols.PACKAGE);
+        return color != 0 ? context.getColor(color) : resolveColor(context, android.R.attr.colorAccent, 0xff3482ff);
     }
 
     private static int resolveColor(Context context, int attribute, int fallback) {
