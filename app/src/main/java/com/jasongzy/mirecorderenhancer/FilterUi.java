@@ -412,6 +412,7 @@ final class FilterUi {
             int index = i;
             endpoints[i].setOnClickListener(view -> {
                 storeSelectedDate(picker, range, selected[0]);
+                normalizeRange(range, selected[0]);
                 updateDateLabels(resources, endpoints, range);
                 selected[0] = index;
                 updateSegmentStyles(targetContext, endpoints, index);
@@ -463,9 +464,8 @@ final class FilterUi {
                 resources.getString(R.string.apply),
                 (ignored, which) -> {
                     storeSelectedDate(picker, range, selected[0]);
-                    long start = Math.min(range[0], range[1]);
-                    long end = Math.max(range[0], range[1]);
-                    applyState(targetContext, FilterController.get().withDate(start, nextDay(end)));
+                    normalizeRange(range, selected[0]);
+                    applyState(targetContext, FilterController.get().withDate(range[0], nextDay(range[1])));
                 },
                 resources.getString(R.string.cancel));
         observeDatePicker(picker, resources, endpoints, range, selected, shown[0]);
@@ -581,7 +581,6 @@ final class FilterUi {
         if (picker instanceof DatePicker datePicker) {
             range[selected] = dayStart(
                     datePicker.getYear(), datePicker.getMonth(), datePicker.getDayOfMonth());
-            normalizeRange(range, selected);
             return true;
         }
         try {
@@ -589,7 +588,6 @@ final class FilterUi {
             int month = (int) picker.getClass().getMethod("getMonth").invoke(picker);
             int day = (int) picker.getClass().getMethod("getDayOfMonth").invoke(picker);
             range[selected] = dayStart(year, month, day);
-            normalizeRange(range, selected);
             return true;
         } catch (ReflectiveOperationException | ClassCastException exception) {
             Log.e(TAG, "Unable to read MIUIX calendar date", exception);
@@ -619,7 +617,6 @@ final class FilterUi {
                     datePicker.getDayOfMonth(),
                     (view, year, month, day) -> {
                         range[selected[0]] = dayStart(year, month, day);
-                        normalizeRange(range, selected[0]);
                         updateDateLabels(resources, endpoints, range);
                     });
             return;
