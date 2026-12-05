@@ -327,7 +327,9 @@ final class TranscriptionHook {
             chooseLanguage(activity, selection, 0);
             return;
         }
-        String title = resources.getQuantityString(R.plurals.already_transcribed, count, count);
+        String title = selection.size() == 1
+                ? resources.getString(R.string.recording_already_transcribed)
+                : resources.getQuantityString(R.plurals.already_transcribed, count, count);
         String[] actions = {
             targetString(activity, "recognize_retry_dialog_title"), resources.getString(R.string.skip_transcribed)
         };
@@ -437,6 +439,9 @@ final class TranscriptionHook {
         try {
             Resources resources = context.getPackageManager()
                     .getResourcesForApplication(module.getModuleApplicationInfo());
+            if (result.skipped() == 0) {
+                return resources.getString(R.string.transcription_queued, result.submitted());
+            }
             return resources.getString(
                     R.string.transcription_queue_result, result.submitted(), result.skipped());
         } catch (PackageManager.NameNotFoundException exception) {
