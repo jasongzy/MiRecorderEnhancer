@@ -21,7 +21,7 @@ permissions:
 
 env:
   XPOSED_REPOSITORY: Xposed-Modules-Repo/com.jasongzy.mirecorderenhancer
-  ANDROID_BUILD_TOOLS: "35.0.0"
+  ANDROID_BUILD_TOOLS: "37.0.0"
 
 jobs:
   lsposed-release:
@@ -46,7 +46,6 @@ jobs:
           gh release download "$SOURCE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --dir source-assets
-          jq -r '.body // ""' source-release.json > release-notes.md
       - name: Validate source APK
         env:
           SOURCE_TAG: ${{ inputs.source_tag }}
@@ -66,6 +65,7 @@ jobs:
             (cd source-assets && sha256sum --check "${apk_name}.sha256")
           fi
 
+          "${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/apksigner" verify --verbose --print-certs "$apk"
           aapt="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/aapt"
           badging="$("$aapt" dump badging "$apk")"
           package_name="$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
@@ -89,7 +89,6 @@ jobs:
           {
             echo "APK_PATH=$apk"
             echo "APK_NAME=$apk_name"
-            echo "VERSION_CODE=$version_code"
             echo "VERSION_NAME=$version_name"
             echo "TARGET_TAG=${version_code}-${version_name}"
           } >> "$GITHUB_ENV"
@@ -126,45 +125,6 @@ jobs:
           set -euo pipefail
           if gh release view "$TARGET_TAG" --repo "$XPOSED_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TARGET_TAG already exists."
-            gh release view "$TARGET_TAG" \
-              --repo "$XPOSED_REPOSITORY" \
-              --json body,isPrerelease \
-              > target-release.json
-            jq -r '.body // ""' target-release.json > target-release-notes.md
-            if ! cmp --silent release-notes.md target-release-notes.md; then
-              echo "::error::Existing Xposed release notes differ from the source release."
-              exit 1
-            fi
-
-            source_prerelease="$(jq -r '.isPrerelease' source-release.json)"
-            target_prerelease="$(jq -r '.isPrerelease' target-release.json)"
-            if [ "$source_prerelease" != "$target_prerelease" ]; then
-              echo "::error::Existing Xposed prerelease state differs from the source release."
-              exit 1
-            fi
-
-            mkdir target-assets
-            gh release download "$TARGET_TAG" \
-              --repo "$XPOSED_REPOSITORY" \
-              --pattern "$APK_NAME" \
-              --dir target-assets
-            if ! cmp --silent "$APK_PATH" "target-assets/$APK_NAME"; then
-              echo "::error::Existing Xposed APK differs from the source APK."
-              exit 1
-            fi
-
-            checksum="${APK_PATH}.sha256"
-            if [ -f "$checksum" ]; then
-              gh release download "$TARGET_TAG" \
-                --repo "$XPOSED_REPOSITORY" \
-                --pattern "${APK_NAME}.sha256" \
-                --dir target-assets
-              if ! cmp --silent "$checksum" "target-assets/${APK_NAME}.sha256"; then
-                echo "::error::Existing Xposed checksum differs from the source release."
-                exit 1
-              fi
-            fi
-            echo "Existing Xposed release is identical. Nothing to publish."
             exit 0
           fi
 
@@ -179,6 +139,7 @@ jobs:
             release_flags+=(--prerelease)
           fi
 
+          jq -j '.body // ""' source-release.json > release-notes.md
           gh release create "$TARGET_TAG" \
             "${assets[@]}" \
             --repo "$XPOSED_REPOSITORY" \
@@ -192,13 +153,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir verify-assets
+          source_prerelease="$(jq -r '.isPrerelease' source-release.json)"
+          target_prerelease="$(gh release view "$TARGET_TAG" --repo "$XPOSED_REPOSITORY" --json isPrerelease --jq '.isPrerelease')"
+          if [ "$source_prerelease" != "$target_prerelease" ]; then
+            echo "::error::Xposed prerelease state differs from the source release."
+            exit 1
+          fi
+          patterns=(--pattern "$APK_NAME")
+          if [ -f "${APK_PATH}.sha256" ]; then
+            patterns+=(--pattern "${APK_NAME}.sha256")
+          fi
           gh release download "$TARGET_TAG" \
             --repo "$XPOSED_REPOSITORY" \
-            --pattern "$APK_NAME" \
+            "${patterns[@]}" \
             --dir verify-assets
-          source_sha="$(sha256sum "$APK_PATH" | awk '{print $1}')"
-          target_sha="$(sha256sum "verify-assets/$APK_NAME" | awk '{print $1}')"
-          echo "Source SHA-256: $source_sha"
-          echo "Target SHA-256: $target_sha"
-          test "$source_sha" = "$target_sha"
+          cmp "$APK_PATH" "verify-assets/$APK_NAME"
+          if [ -f "${APK_PATH}.sha256" ]; then
+            cmp "${APK_PATH}.sha256" "verify-assets/${APK_NAME}.sha256"
+          fi

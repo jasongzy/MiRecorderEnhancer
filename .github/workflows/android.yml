@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: android-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -27,7 +27,9 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v6
-      - run: chmod +x gradlew
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-37.2 build-tools;37.0.0"
       - name: Test, lint, and build
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - uses: actions/upload-artifact@v7
@@ -43,7 +45,6 @@ jobs:
     permissions:
       contents: write
     env:
-      ORG_GRADLE_PROJECT_RELEASE_STORE_FILE: ${{ github.workspace }}/release.jks
       ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -56,19 +57,23 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v6
-      - run: chmod +x gradlew
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-37.2 build-tools;37.0.0"
       - name: Validate release configuration
         shell: bash
         run: |
           set -euo pipefail
-          version_name="$(sed -n 's/^VERSION_NAME=//p' gradle.properties)"
-          test -n "$version_name"
+          version_name="$(sed -n 's/^VERSION_NAME=//p' gradle.properties | tr -d '\r')"
+          [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$GITHUB_REF_NAME" = "$version_name"
           test -n "$ANDROID_KEYSTORE_BASE64"
           test -n "$ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD"
           test -n "$ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS"
           test -n "$ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ORG_GRADLE_PROJECT_RELEASE_STORE_FILE"
+          store_file="$RUNNER_TEMP/release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$store_file"
+          echo "ORG_GRADLE_PROJECT_RELEASE_STORE_FILE=$store_file" >> "$GITHUB_ENV"
       - name: Build signed release
         run: ./gradlew --no-daemon :app:lintRelease :app:assembleRelease
       - name: Verify and package APK
@@ -77,8 +82,7 @@ jobs:
           set -euo pipefail
           apk="app/build/outputs/apk/release/app-release.apk"
           output="${APP_NAME}-${GITHUB_REF_NAME}.apk"
-          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -n "$apksigner"
+          apksigner="${ANDROID_HOME}/build-tools/37.0.0/apksigner"
           "$apksigner" verify --verbose --print-certs "$apk"
           cp "$apk" "$output"
           sha256sum "$output" > "${output}.sha256"
